@@ -1,0 +1,23 @@
+# Offline data pack. Keep source, boot code and runtime available for Git.
+/player_assets/
+/starter_research/
+/starter_web/
+/AGO_Starter_Assets/
+/asset-index.sha256
+
+# Other local data and archives
+/ago_full_unpacked/
+/ago_local_preview/
+/AGO_transfer/
+*.pak
+*.zip
+*.7z
+*.rar
+*.part
+*.log
+.env
+.env.*
+node_modules/
+.DS_Store
+Thumbs.db
+desktop.ini
