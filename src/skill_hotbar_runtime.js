@@ -18,7 +18,10 @@ function skillHotbarLoad(){
   try{saved=JSON.parse(localStorage.getItem(skillHotbarStorageKey)||'null')}catch(_){return}
   if(!saved||saved.version!==1)return;
   if(Array.isArray(saved.pages))state.pages=Array.from({length:14},(_,page)=>Array.from({length:10},(_,cell)=>{
-    const id=saved.pages[page]?.[cell],skill=skillHotbarSkill(id);return skillHotbarBindable(skill)?Number(skill.id):null;
+    const id=saved.pages[page]?.[cell],skill=skillHotbarSkill(id);
+    // The optional scene pack enables Phantom Sword after storage is read.
+    // Keep its slot, but still check availability on assignment and use.
+    return skillHotbarBindable(skill)||(skill?.groupId===24&&!skill.passive)?Number(skill.id):null;
   }));
   // Migrate the first visible page, but never restore custom key bindings.
   const page=saved.rows?.[0];if(Number.isInteger(page)&&page>=0&&page<14)state.rows=[page];
@@ -124,6 +127,10 @@ function refreshSkillHotbar(){
     const slot=state.slots[index],skill=skillHotbarSlotSkill(index),binding=state.bindings[index],access=skill?skillHotbarAccess(skill):null;
     const keyLabel=skillHotbarBindingLabel(binding),icon=typeof skill?.icon==='string'?skill.icon:skill?.icon?.image;
     if(slot.key.textContent!==keyLabel)slot.key.textContent=keyLabel;
+    const cd=skill?skillStatus.cooldownSeconds(skill):0;
+    if(slot.seconds!==cd){
+      slot.seconds=cd;slot.timer.hidden=!cd;slot.timer.textContent=cd?String(cd):'';
+    }
     const signature=JSON.stringify([skill?.id,icon,skill?.rank,skill?.name]);
     if(signature!==slot.contentSignature){
       slot.contentSignature=signature;slot.content.replaceChildren();
@@ -133,12 +140,16 @@ function refreshSkillHotbar(){
         const rank=skillHotbarElement('small','skill-hotbar-rank',skill.rank||'');slot.content.append(rank);
       }
     }
-    const availability=JSON.stringify([skill?.id,access?.ok,access?.reason,keyLabel,state.pending.has(index)]);
+    const applied=!!skillStatus.get(skill?.groupId);
+    const queueable=skill&&canQueueSlide(skill);
+    const availability=JSON.stringify([skill?.id,access?.ok,access?.reason,keyLabel,state.pending.has(index),applied,queueable]);
     if(availability!==slot.availabilitySignature){
       slot.availabilitySignature=availability;
+      slot.button.dataset.applied=String(applied);
       slot.button.dataset.skillId=skill?String(skill.id):'';slot.button.dataset.unavailable=String(!!skill&&!access?.ok);
       slot.button.disabled=state.pending.has(index);slot.button.setAttribute('aria-label',(skill?.name||'空白快捷格')+'，'+keyLabel);
-      slot.button.title=(skill?skill.name+' · '+(access?.ok?'可施放':access?.reason||'目前無法施放'):'空白快捷格')+'\n'+keyLabel+(skill?' · 右鍵或拖出移除':'');slot.button.draggable=!!skill;
+      const ready=queueable?'可預選下一個落點':applied?'可重施，會再消耗資源並刷新時間':'可施放';
+      slot.button.title=(skill?skill.name+' · '+(access?.ok?ready:access?.reason||'目前無法施放'):'空白快捷格')+'\n'+keyLabel+(skill?' · 右鍵或拖出移除':'');slot.button.draggable=!!skill;
     }
   }
   if(n.status.textContent!==state.message)n.status.textContent=state.message;
@@ -147,6 +158,18 @@ function setupSkillHotbar(){
   const state=skillHotbarState;if(state.ready)return true;const host=document.getElementById('skill-hotbar');if(!host)return false;
   skillHotbarLoad();
   const style=skillHotbarElement('style');style.textContent=`
+#active-buffs{position:absolute;left:12px;z-index:8;display:flex;gap:4px;align-items:center;flex-wrap:wrap;max-width:min(278px,70%);pointer-events:none}
+#active-buffs .effect-badge{position:relative;width:35px;height:35px;border-radius:4px;box-sizing:content-box;border:1px solid #f7d899;background:#161922;box-shadow:0 1px 3px #0009;pointer-events:auto;cursor:help}
+.effect-badge img{width:35px;height:35px;display:block;image-rendering:pixelated;border-radius:3px}
+.effect-badge b{position:absolute;bottom:0;right:0;background:#140f0dd9;padding:0 3px;border-radius:3px;font:700 11px/14px Arial;color:#fff4d2}
+.effect-badge[data-inactive=true] img{filter:grayscale(1);opacity:.55}
+.effect-badge .effect-detail{display:none;position:absolute;top:41px;left:0;width:min(226px,48vw);padding:9px 11px;border:1px solid #a5895a;border-radius:6px;background:#171310f5;box-shadow:0 3px 10px #0006;color:#fff1cd;white-space:pre-line;pointer-events:none;font:13px/1.6 "Microsoft JhengHei",sans-serif}
+.effect-badge:is(:hover,:focus-visible){z-index:2;outline:2px solid #ffeabe}
+.effect-badge:is(:hover,:focus-visible) .effect-detail{display:block}
+#test-incoming{order:1;pointer-events:auto;padding:5px 8px;border:1px solid #d2ab6c;background:#2d211aed;border-radius:4px;font:700 12px/18px "Microsoft JhengHei",sans-serif;color:#ffe6a2}
+#test-incoming:hover{background:#503925}
+.skill-hotbar-timer:not([hidden]){position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;background:#15131988;color:white;text-shadow:1px 1px 2px black;font:700 18px/1 Arial}
+.skill-hotbar-cell[data-applied=true]::after{content:"";position:absolute;inset:0;border:2px solid #96efc3;pointer-events:none;border-radius:2px}
 #skill-hotbar{max-width:100%;margin:10px 0;color:#e9eeee;font:13px/1.4 "Microsoft JhengHei",sans-serif;overflow-x:auto}
 .skill-hotbar-head{display:flex;align-items:center;gap:12px;margin-bottom:6px}.skill-hotbar-head strong{font-size:14px}.skill-hotbar-head button{padding:5px 9px}
 .skill-hotbar-row{display:flex;align-items:flex-end;gap:9px;margin:7px 0}.skill-hotbar-frame{width:427px;height:67px;flex:none;position:relative;background-size:427px 49px;background-repeat:no-repeat;background-position:left bottom;image-rendering:pixelated}
@@ -169,7 +192,8 @@ function setupSkillHotbar(){
       button.addEventListener('dragstart',event=>{const skill=skillHotbarSlotSkill(index),at=skillHotbarCell(index);if(!skill){event.preventDefault();return}state.drag={...at,id:skill.id,accepted:false};event.dataTransfer?.setData('application/x-ago-skill',String(skill.id));if(event.dataTransfer)event.dataTransfer.effectAllowed='move'});
       button.addEventListener('dragover',event=>event.preventDefault());button.addEventListener('drop',event=>dropSkillOnHotbar(event,index));
       button.addEventListener('dragend',event=>{const source=state.drag;if(source&&!source.accepted&&(!event.dataTransfer||event.dataTransfer.dropEffect==='none')){state.pages[source.page][source.cell]=null;if(typeof professionCastState!=='undefined'&&professionCastState.preparedId===source.id)cancelProfessionPreparation();skillHotbarSave();refreshSkillHotbar();skillHotbarSetMessage('已移除快捷技能。')}state.drag=null});
-      bar.append(button);state.slots.push({button,key,content});
+      const timer=skillHotbarElement('span','skill-hotbar-timer');timer.hidden=true;
+      button.append(timer);bar.append(button);state.slots.push({button,key,content,timer});
     }
     const controls=skillHotbarElement('div','skill-hotbar-pages'),previous=skillHotbarButton('‹',()=>skillHotbarChangePage(row,-1)),label=skillHotbarElement('span'),next=skillHotbarButton('›',()=>skillHotbarChangePage(row,1));
     previous.setAttribute('aria-label','第'+(row+1)+'列上一頁');next.setAttribute('aria-label','第'+(row+1)+'列下一頁');controls.append(previous,label,next);pageLabels.push(label);line.append(bar,controls);host.append(line);

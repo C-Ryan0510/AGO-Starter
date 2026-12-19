@@ -43,6 +43,7 @@ function updateStrawStatus(){
 }
 async function loadPlayerWeapon(id){
   const item=weaponItem(id),selected=item?assemblePlayerWeapon(item):null;
+  if(equipment.offhand&&!validPreviewShield(arenaItem(equipment.offhand),item))equipment.offhand=0;
   if(selected===playerWeapon&&selected!==null&&playerWeaponImage)return;
   const epoch=++weaponLoadEpoch;playerWeapon=null;playerWeaponImage=null;cancelStrawAttack();cancelPlayerAction();
   if(!selected){const idle=playerBaseDefinition().actions.find(a=>a.action===primaryUnarmedFamily().toLowerCase()+'fight');
@@ -118,6 +119,7 @@ function nextStrawSwing(){
   if(!target||!strawWithinReach(target)){strawExercise.elapsed=0;if(target)setStrawApproach(target);else cancelStrawAttack();return false}
   const choices=playerWeapon.actions.filter(a=>a.basicAttack);
   if(!choices.length){cancelStrawAttack();return false}
+  skillStatus.breakOn('breakOnAction');
   strawExercise.action=choices[strawExercise.swing++%choices.length];
   strawExercise.contact=false;strawExercise.contactIndex=0;strawExercise.phase='swing';strawExercise.cooldown=0;
   strawExercise.visualToken=beginCombatAction(strawExercise.action,'straw');return true;

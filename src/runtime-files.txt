@@ -6,6 +6,8 @@ ago_character_model.js
 ago_resource_model.js
 ago_practice_damage.js
 ago_resource_recovery.js
+ago_buff_rules.js
+skill_status_runtime.js
 combat_statistics_runtime.js
 resource_recovery_runtime.js
 resource_hud_runtime.js
@@ -25,6 +27,7 @@ map_coordinate_runtime.js
 quick_map_runtime.js
 monster_encyclopedia_runtime.js
 profession_controller.js
+skill_scene_runtime.js
 profession_cast_runtime.js
 profession_runtime.js
 skill_hotbar_runtime.js

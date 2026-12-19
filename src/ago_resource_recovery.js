@@ -3,7 +3,7 @@
 (function(root){
   'use strict';
   const clock=()=>({elapsedMs:0,signature:null});
-  function step(resource,timer,dt,rule,{dead=false}={}){
+  function step(resource,timer,dt,rule,{dead=false,amountBonus=0}={}){
     if(!Number.isFinite(dt*1000)||typeof dt!=='number'||dt<0)throw new TypeError('Invalid recovery elapsed time');
     const configured=rule?.enabled===true&&Number.isFinite(rule.intervalMs)&&rule.intervalMs>0&&
       (Number.isFinite(rule.flatAmount)||Number.isFinite(rule.percentMaximum));
@@ -18,7 +18,8 @@
     timer.elapsedMs+=dt*1000;
     const pulses=Math.floor((timer.elapsedMs+1e-7)/rule.intervalMs);
     timer.elapsedMs=Math.max(0,timer.elapsedMs-pulses*rule.intervalMs);
-    const amount=Math.floor(flat+resource.max*percent/100),before=resource.current;
+    // Amount bonuses do not reset the interval or modify the tick clock.
+    const amount=Math.floor((flat+resource.max*percent/100)*(1+amountBonus)),before=resource.current;
     resource.current=Math.min(resource.max,Math.max(0,before)+pulses*amount);
     return {configured:true,pulses,restored:resource.current-before};
   }

@@ -1,11 +1,31 @@
 // Profession casts share the actor's action channel. XML timings and costs are
 // preserved; unknown server damage/status/area rules are not fabricated.
-const professionCastState={preparedId:null,loading:false,epoch:0,pending:[],flights:[],effects:[],art:new Map(),pendingArt:new Map(),last:null};
+const professionCastState={preparedId:null,nextSlide:null,loading:false,epoch:0,pending:[],flights:[],effects:[],art:new Map(),pendingArt:new Map(),last:null};
 function professionCastSkill(id){return ROUTE_DATA.professionSkills?.skills?.[String(id)]||null}
-function professionExecutionSupport(skill){
-  if(skill.execution.kind==='special')return {ok:false,reason:'此招需要額外的召喚／互動機制，目前僅收錄原始資料。'};
+function slideInProgress(){
+  const active=skillDemoState.active;
+  return active?.skill.groupId===84&&active.phase==='casting';
+}
+function canQueueSlide(skill){
+  return skill.groupId===84&&(slideInProgress()||(!skillDemoState.active&&skillStatus.remaining(skill)>0));
+}
+function flushNextSlide(){
+  const next=professionCastState.nextSlide;
+  if(!next||skillDemoState.recovery>0||skillStatus.remaining(next.skill)>0)return;
+  professionCastState.nextSlide=null;
+  if(busy||next.map!==map||next.job!==licenseState.currentJob||next.item!==equipment.mainhand)return;
+  // Re-enter the normal cast path, including resource, terrain and range checks.
+  void castProfessionSkill(next.skill.id,next.point);
+}
+function professionExecutionSupport(skill,{ignoreRecovery=false}={}){
+  if(!ignoreRecovery&&!canQueueSlide(skill)){
+    const reason=skillStatus.reason(skill);
+    if(reason)return {ok:false,reason};
+  }
+  if(skill.execution.kind==='special'&&!skillScenes.has(skill.id))return {ok:false,reason:'此招需要額外的召喚／互動機制，目前僅收錄原始資料。'};
   if([skill.spCost,skill.ocpCost,skill.hpCost].some(value=>!Number.isFinite(value)||value<0))return {ok:false,reason:'此招的資源消耗規則尚未解析。'};
   if(skill.hpCost>0&&!Number.isFinite(characterResources.hp.current))return {ok:false,reason:'此招消耗HP；角色HP規則尚待確認。'};
+  if(skillScenes.has(skill.id))return {ok:true};
   // The exporter marks playable effects on the skill before their art data loads.
   const deferredEffect=professionVisualsDeferred()&&(skill.effects?.previewObjectId||skill.effects?.availableObjectIds?.some(Boolean));
   if(!professionCastBody(skill)&&!professionPreviewEffect(skill)&&!deferredEffect&&skill.execution.kind!=='movement')return {ok:false,reason:'原始動作與直接特效尚未找到可播放項目。'};
@@ -14,11 +34,12 @@ function professionExecutionSupport(skill){
 function professionFriendlyTarget(skill){return skill.execution.kind==='heal'||skill.execution.kind==='buff'&&skill.targetMode==='ENTITY'}
 function professionCastNotice(message){skillDemoState.message=message;say(message);if(typeof refreshProfessionPanel==='function')refreshProfessionPanel();if(typeof refreshSkillHotbar==='function')refreshSkillHotbar()}
 function professionCastRule(skill){
+  if(skill.targetMode==='GROUND')return {mode:'FREE_SQUARE',range:skill.range,alignmentToleranceWorld:1};
   const known=skillDemoData.skills.find(row=>row.id===skill.id);
   return {mode:known?.rangeMode||(skill.physical&&skill.range<=4?'FIXED_X':skill.rangeMode||'FREE_SQUARE'),range:skill.range,alignmentToleranceWorld:1};
 }
 function professionCastTarget(active){return active.targetId==='local-player'?actor:motionWorld?.mapId===active.mapId?motionWorld.monsters.find(m=>m.id===active.targetId&&!m.dead):null}
-function professionCastReach(skill,target){return target===actor||skill.targetMode==='SELF'&&!(skill.groupId===27&&target?.id)||AgoAttackGeometry.contains(map,actor,target,professionCastRule(skill))&&AgoGrid.clearSegment(map,actor,target)}
+function professionCastReach(skill,target){return target===actor||skill.targetMode==='GROUND'&&target?.x===actor.x&&target.y===actor.y||skill.targetMode==='SELF'&&!(skill.groupId===27&&target?.id)||AgoAttackGeometry.contains(map,actor,target,professionCastRule(skill))&&AgoGrid.clearSegment(map,actor,target)}
 function professionCastBody(skill,prepare=false){
   const candidates=prepare?skill.body?.prepareCandidates:skill.body?.candidates;
   const family=playerWeapon?.actionFamily||primaryUnarmedFamily();
@@ -45,6 +66,7 @@ function professionPreviewEffect(skill){
   return professionCastEffectIds(skill).find(id=>professionVisualDefinition(id)?.actions?.wait)||null;
 }
 async function loadProfessionCastAssets(skill,epoch){
+  if(skillScenes.has(skill.id)){await skillScenes.prepare(skill);return epoch===professionCastState.epoch}
   if(professionVisualsDeferred()&&professionCastEffectIds(skill).length){
     try{ROUTE_DATA.professionSkills.visuals=await loadPreviewPart('profession-visuals')}
     catch{
@@ -58,12 +80,18 @@ async function loadProfessionCastAssets(skill,epoch){
   const effect=professionPreviewEffect(skill);if(effect)await requestProfessionArt(effect);
   return true;
 }
-function clearProfessionCasts(){professionCastState.epoch++;professionCastState.preparedId=null;professionCastState.pending.length=0;professionCastState.flights.length=0;professionCastState.effects.length=0;professionCastState.loading=false}
-function cancelProfessionPreparation(){professionCastState.epoch++;professionCastState.preparedId=null;professionCastState.loading=false}
+function clearProfessionCasts(){skillScenes.clear();cancelProfessionPreparation();professionCastState.pending.length=0;professionCastState.flights.length=0;professionCastState.effects.length=0}
+function cancelProfessionPreparation(){professionCastState.epoch++;professionCastState.preparedId=null;professionCastState.nextSlide=null;professionCastState.loading=false}
 async function prepareProfessionSkill(id){
   const skill=professionCastSkill(id),access=skill&&professionSkillAccess(skill);if(!access?.ok){professionCastNotice(access?.reason||'沒有這個技能');return false}
   if(skill.targetMode==='SELF')return castProfessionSkill(id,null);
   if(professionCastState.loading)return false;
+  if(canQueueSlide(skill)){
+    if(professionCastState.nextSlide)return true; // Repeated presses keep the confirmed point.
+    professionCastState.preparedId=skill.id;
+    professionCastNotice('神行滑步 · 請點選下一個落點。');
+    canvas.focus({preventScroll:true});return true;
+  }
   cancelStrawAttack();cancelPlayerAction();cancelNpcInteraction();keys.clear();path=[];walkGoal=null;walking=false;
   const epoch=++professionCastState.epoch,mapId=map.id,job=licenseState.currentJob,item=equipment.mainhand;professionCastState.loading=true;
   try{if(!await loadProfessionCastAssets(skill,epoch)||epoch!==professionCastState.epoch||mapId!==map.id||job!==licenseState.currentJob||item!==equipment.mainhand||!professionSkillAccess(skill).ok)return false;
@@ -72,11 +100,11 @@ async function prepareProfessionSkill(id){
     canvas.focus({preventScroll:true});return true;
   }finally{if(epoch===professionCastState.epoch)professionCastState.loading=false}
 }
-function professionCastTargetValid(skill,target){
+function professionCastTargetValid(skill,target,origin=actor){
   if(skill.targetMode==='SELF')return {ok:true,target:skill.execution.kind==='heal'?actor:skill.groupId===27&&target&&isTestCombatTarget(target)&&motionWorld?.monsters.includes(target)?target:null};
   if(skill.targetMode==='GROUND'){
     if(!target||![target.x,target.y].every(Number.isFinite)||!AgoGrid.allowed(map,Math.floor(target.x/map.cellSize),Math.floor(target.y/map.cellSize)))return {ok:false,reason:'請指定可通行地面。'};
-    if(skill.execution.kind==='movement'&&(!AgoGrid.sameComponent(map,actor,target)||!AgoGrid.clearSegment(map,actor,target)))return {ok:false,reason:'此移動預覽不能穿越阻擋或跨入其他地形區。'};
+    if((skill.execution.kind==='movement'||[24,85,88].includes(skill.groupId))&&(!AgoGrid.sameComponent(map,origin,target)||!AgoGrid.clearSegment(map,origin,target)))return {ok:false,reason:'此移動預覽不能穿越阻擋或跨入其他地形區。'};
     return {ok:true,target:{x:target.x,y:target.y}};
   }
   if(professionFriendlyTarget(skill))return target===actor?{ok:true,target:actor}:{ok:false,reason:'請點自己的角色；目前未建立友方隊伍目標。'};
@@ -85,7 +113,15 @@ function professionCastTargetValid(skill,target){
 async function castProfessionSkill(id,target=null){
   const skill=professionCastSkill(id),access=skill&&professionSkillAccess(skill);if(!access?.ok){professionCastNotice(access?.reason||'沒有這個技能');return false}
   if(professionCastState.loading)return false;
-  if(skillDemoState.recovery>0){professionCastNotice('技能後置中，剩 '+skillDemoState.recovery.toFixed(2)+' 秒。');return false}
+  if(canQueueSlide(skill)){
+    // One point in world space, relative to the landing rather than the moving sprite.
+    const valid=professionCastTargetValid(skill,target,skillDemoState.active?.point??actor);
+    if(!valid.ok){professionCastNotice(valid.reason);return false}
+    professionCastState.preparedId=null;
+    professionCastState.nextSlide={skill,point:valid.target,map,job:licenseState.currentJob,item:equipment.mainhand};
+    professionCastNotice('神行滑步 · 已預選下一個落點。');return true;
+  }
+  if(skillDemoState.recovery>0){professionCastNotice('角色動作尚未結束，剩 '+skillDemoState.recovery.toFixed(2)+' 秒。');return false}
   const valid=professionCastTargetValid(skill,target);if(!valid.ok){professionCastNotice(valid.reason);return false}target=valid.target;
   const clicked=skill.targetMode==='GROUND'?motionMonsterAt(target):null;
   const groundCandidate=skill.targetMode==='GROUND'?(clicked&&isTestCombatTarget(clicked)?clicked:selectedStraw()||practiceEnemy()):null;
@@ -110,7 +146,7 @@ async function castProfessionSkill(id,target=null){
 function beginProfessionCast(active){
   const s=active.skill,access=professionSkillAccess(s);if(!access.ok){cancelDemoSkill();professionCastNotice(access.reason);return false}
   if(s.hpCost>0&&(!Number.isFinite(characterResources.hp.current)||characterResources.hp.current<=s.hpCost)){cancelDemoSkill();professionCastNotice('此招需要已確認的角色HP，或目前HP不足。');return false}
-  if(s.groupId===27){
+  if(s.groupId===27&&!skillScenes.has(s.id)){
     // Preserve the user's calibrated single fire, five pulses and full body lock.
     active.professionSkill=false;active.skill={...skillDemoData.skills.find(row=>row.id===10471),spCost:s.spCost,ocpCost:s.ocpCost,sourceSkillId:s.id,rank:s.rank};
     active.action=professionCastBody(s)?.action;
@@ -118,15 +154,26 @@ function beginProfessionCast(active){
   }
   if(characterResources.sp.current<s.spCost||characterResources.ocp.current<s.ocpCost){cancelDemoSkill();professionCastNotice('魔力SP或OCP不足。');return false}
   characterResources.sp.current-=s.spCost;AgoResources.spendOcp(characterResources,s.ocpCost);if(s.hpCost>0)characterResources.hp.current-=s.hpCost;
+  const reaction=AgoBuffRules.get(s);
+  if(reaction?.trigger){
+    // MAGIC.XML 無動作. Arm only. No target, cast pose, attack cue or HIT.
+    skillDemoState.active=null;skillDemoState.armed=false;strawExercise.phase='idle';
+    skillStatus.begin(s,0);skillStatus.activate(s);
+    professionCastState.last={skillId:s.id,name:s.name,kind:'buff',started:true};
+    professionCastNotice(s.name+' · 等待物理受擊 '+reaction.durationMs/1000+' 秒'+(inTestArena()?'。可按左上方「受擊測試」。':'。'));
+    return true;
+  }
+  if(skillScenes.has(s.id))return skillScenes.start(active);
   const pose=professionCastBody(s),ticks=pose?.action.sequence?.reduce((sum,row)=>sum+row.ticks,0)||0;
   active.bodyMs=s.bodyMs>0?s.bodyMs:ticks*50;
   active.phase=s.prepareMs>0?'preparing':'casting';active.elapsed=0;active.origin={x:actor.x,y:actor.y};facing=active.facing;
   active.releaseTimes=(s.hitTimes?.length?s.hitTimes:s.releaseMs?.length?s.releaseMs:[Math.max(0,active.bodyMs)]).map(Number).filter(Number.isFinite).sort((a,b)=>a-b);
   active.bodyMs=Math.max(active.bodyMs,1);active.endMs=Math.max(active.bodyMs,...active.releaseTimes);
-  skillDemoState.recovery=(s.prepareMs+active.bodyMs+Math.max(0,s.recoveryMs||0))/1000;
+  skillDemoState.recovery=(s.prepareMs+active.bodyMs)/1000;
+  skillStatus.begin(s,s.prepareMs+active.bodyMs);
   path=[];walkGoal=null;walking=false;setProfessionBody(active,active.phase==='preparing');
   professionCastState.last={skillId:s.id,name:s.name,kind:s.execution.kind,started:true};
-  professionCastNotice(s.name+' Lv.'+s.rank+' · SP −'+s.spCost+'／OCP −'+s.ocpCost+(s.execution.kind==='attack'?' · 先核對動作與HIT；傷害公式待還原。':s.execution.kind==='buff'||s.execution.kind==='special'?' · 原始施放特效預覽；伺服器狀態效果尚未套用。':s.execution.kind==='heal'?' · 治療基值已讀取，完整修正公式待還原。':''));
+  professionCastNotice(s.name+' Lv.'+s.rank+' · SP −'+s.spCost+'／OCP −'+s.ocpCost+(reaction?' · 生效後可在左上方查看剩餘時間。':s.execution.kind==='attack'?' · 先核對動作與HIT；傷害公式待還原。':s.execution.kind==='buff'||s.execution.kind==='special'?' · 原始施放特效預覽；伺服器狀態效果尚未套用。':s.execution.kind==='heal'?' · 治療基值已讀取，完整修正公式待還原。':''));
   return true;
 }
 function setProfessionBody(active,prepare){
@@ -143,6 +190,7 @@ function startProfessionEffect(id,point,castId,owner='released'){
 }
 function releaseProfessionHit(active){
   const s=active.skill,target=professionCastTarget(active),known=skillDemoData.skills.find(row=>row.id===s.id),effect=professionPreviewEffect(s);
+  if(active.releaseIndex===0)skillStatus.activate(s);
   if(s.execution.kind==='movement'){
     if(AgoGrid.allowed(map,Math.floor(active.point.x/map.cellSize),Math.floor(active.point.y/map.cellSize))&&AgoGrid.sameComponent(map,actor,active.point)&&AgoGrid.clearSegment(map,actor,active.point)&&professionCastReach(s,active.point)){
       if(effect)startProfessionEffect(effect,actor,active.id);actor.x=active.point.x;actor.y=active.point.y;hasMoved=true;followActor();
@@ -175,9 +223,9 @@ function stepProfessionCast(active,dt){
   if(active.mapId!==map.id||active.jobId!==licenseState.currentJob||active.itemId!==equipment.mainhand||!professionSkillAccess(s,{ignoreRecovery:true}).ok){cancelDemoSkill();return}
   if(s.targetMode==='ENTITY'&&!target){cancelDemoSkill();return}
   if(active.phase==='approach'){
-    const point=target||active.point;if(!professionCastReach(s,point)){if(!path.length){cancelDemoSkill();professionCastNotice('目標已移出可施放位置，請重新指定。')}return}
+    const point=s.targetMode==='GROUND'?active.point:target||active.point;if(!professionCastReach(s,point)){if(!path.length){cancelDemoSkill();professionCastNotice('目標已移出可施放位置，請重新指定。')}return}
     if(!beginProfessionCast(active))return;
-    if(!active.professionSkill)return;
+    if(active.scene||!active.professionSkill)return;
   }
   if(active.phase==='preparing'){
     active.elapsed+=dt;playerActionState.time=active.elapsed;if(active.elapsed*1000+1e-7<s.prepareMs)return;
@@ -213,7 +261,7 @@ function drawProfessionCasts(){
 function handlePreparedProfessionPoint(point){
   const id=professionCastState.preparedId;if(id===null)return false;const s=professionCastSkill(id);if(!s)return false;
   if(s.targetMode==='GROUND'){
-    if(!professionCastTargetValid(s,point).ok){cancelProfessionPreparation();return false}
+    if(!canQueueSlide(s)&&!professionCastTargetValid(s,point).ok){cancelProfessionPreparation();return false}
     void castProfessionSkill(id,point);return true;
   }
   if(s.targetMode==='SELF'){void castProfessionSkill(id,null);return true}

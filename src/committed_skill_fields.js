@@ -1,7 +1,7 @@
 // Cross Out strikes quickly, then holds its final body frame and locks actions
 // until its single fire field disappears. The field owns the five HIT checks.
 const committedSkillFields=[];
-function crossOutBodyLocked(){return skillDemoState.active?.skill.id===10471&&skillDemoState.active.committed===true}
+function crossOutBodyLocked(){return skillDemoState.active?.committed===true}
 function clearCommittedSkillFields(){committedSkillFields.length=0;if(skillDemoState.active)skillDemoState.active.committed=false}
 function fieldContains(field,target){const dx=(target.x-field.x)*field.facing,dy=Math.abs(target.y-field.y);return dx>=0&&dx<=9*map.cellSize&&dy<=2*map.cellSize&&AgoGrid.clearSegment(map,field,target)}
 function commitCrossOut(active){

@@ -384,7 +384,7 @@ function updateEquipment(){
   void loadPlayerWeapon(equipment.mainhand);refreshEquipmentDisplay();return true;
 }
 function refreshEquipmentDisplay(){
-  const percent=Object.values(equipment).reduce((total,id)=>total+(ROUTE_DATA.items.items.find(i=>i.id===id)?.moveSpeedPercent||0),0);
+  const percent=Object.values(equipment).reduce((total,id)=>total+(ROUTE_DATA.items.items.find(i=>i.id===id)?.moveSpeedPercent||0),skillStatus.sum('moveSpeedPercent'));
   speed=baseSpeed*(1+percent/100);
   const count=[equipment.accessory1,equipment.accessory2].filter(Boolean).length,weapon=weaponItem(equipment.mainhand);
   $('equipment-summary').textContent=`${weapon?.name||'未持武'} · 飾品 ${count}/2 · 走速 ${100+percent}%`;
@@ -561,6 +561,7 @@ function loadMapFallbackImages(m,ticket){
 }
 function refresh(){
   refreshResourceHud();
+  skillStatus.refresh();
   refreshAttackInspector();
   if(typeof refreshCombatStatistics==='function')refreshCombatStatistics();
   refreshSkillDemo();
@@ -677,6 +678,11 @@ function drawMapEffects(){
 function visible(o){return o.left+o.width>=camera.x&&o.top+o.height>=camera.y&&o.left<=camera.x+cw/zoom&&o.top<=camera.y+ch/zoom}
 function text(value,x,y,color='#e9f5ef'){ctx.font='12px "Microsoft JhengHei",sans-serif';ctx.textAlign='center';ctx.strokeStyle='#11232ddc';ctx.lineWidth=3/Math.max(.5,zoom);ctx.fillStyle=color;ctx.strokeText(value,x,y);ctx.fillText(value,x,y)}
 function drawActor(){
+  if(skillScenes.drawBody()){
+    const labelHeight=skillDemoState.active?.scene?.s.effect===232?210:140;
+    if(zoom>.3)text(localCharacterName,actor.x,actor.y-labelHeight,'#fff1c7');
+    return;
+  }
   drawWeaponTrails();
   const pose=playerPose(),definition=pose?.definition||hero,a=pose?.action||hero.actions.find(a=>a.action===(walking?'run':'wait'));
   const f=pose?.frame??(walking?Math.floor(anim/.11)%a.frame_count:0),[w,h]=pose?.canvas||definition.canvas,[px,py]=pose?.pivot||definition.pivot;
@@ -749,6 +755,7 @@ function render(){
   if(path.length){ctx.beginPath();ctx.moveTo(actor.x,actor.y);for(const p of path)ctx.lineTo(p.x,p.y);ctx.strokeStyle='#fff5a9bb';ctx.lineWidth=2/zoom;ctx.stroke()}
   if(walkGoal){ctx.strokeStyle='#ffe5a4';ctx.lineWidth=2/zoom;ctx.beginPath();ctx.ellipse(walkGoal.x,walkGoal.y,9,4.5,0,0,Math.PI*2);ctx.stroke()}
   if(blockedFlash){ctx.strokeStyle='#ff8f9d';ctx.lineWidth=3/zoom;ctx.strokeRect(blockedFlash.x*32,blockedFlash.y*32,32,32)}
+  skillScenes.draw(true);
   const entities=[];
   for(const [i,o] of map.objects.entries())if(visible(o))entities.push({y:o.sortY,draw:()=>ctx.drawImage(assets.objects[i],o.left,o.top)});
   if(explorerFlag('spawn')){for(const gen of map.generators)if(!hasLiveGenerator(gen))entities.push({y:gen.y,draw:()=>drawGenerator(gen)});
@@ -759,6 +766,7 @@ function render(){
   drawCombatVisuals();
   drawCommittedSkillFields();
   drawProfessionCasts();
+  skillScenes.draw(false);
   drawMotionRanges();
   drawStrawExercise();
   drawAttackFlights();
@@ -766,6 +774,16 @@ function render(){
   drawTargetLock();
   drawCoordinateMark();
   ctx.restore();
+  if(practiceState.feedback?.left>0){
+    const feedback=practiceState.feedback;
+    const point=AgoCoordinates.worldToScreen(map,actor,camera,zoom);
+    ctx.save();ctx.font='bold 14px "Microsoft JhengHei",sans-serif';ctx.textAlign='center';
+    const w=ctx.measureText?.(feedback.message)?.width||90;
+    const x=Math.min(cw-w/2-12,Math.max(w/2+12,point.x)),y=Math.max(20,point.y-143);
+    ctx.globalAlpha=Math.min(1,feedback.left*5);
+    ctx.fillStyle='#18120ee3';ctx.fillRect(x-w/2-9,y-17,w+18,25);
+    ctx.fillStyle='#ffdf99';ctx.fillText(feedback.message,x,y+1);ctx.restore();
+  }
 }
 function npcUiOpen(){return $('npc-dialog').open||$('boat-dialog').open||$('passage-dialog').open||$('guild-room-dialog').open}
 function tick(time){
@@ -778,12 +796,12 @@ function tick(time){
   if(!busy)stepResourceRecovery(elapsedSeconds);
   if(!busy&&!$('gate-dialog').open&&!npcUiOpen()&&!$('equipment-dialog').open&&(!$('license-dialog').open||$('license-dialog').dataset.nativeNonmodal==='true')&&!($('player-actions-dialog')?.open)&&!$('arena-dialog').open){
     if(!playerIsSwinging()&&!playerActionState.key)move(dt);else walking=false;
-    if(!busy)stepDemoSkill(dt);if(!busy)stepPlayerAction(dt);if(!busy)stepStrawAttack(dt);if(!busy)stepCombatVisuals(dt);if(!busy)stepPracticeEnemy(dt);if(!busy)checkNpcInteraction();
+    if(!busy)stepDemoSkill(dt,elapsedSeconds);if(!busy)stepPlayerAction(dt);if(!busy)stepStrawAttack(dt);if(!busy)stepCombatVisuals(dt);if(!busy)stepPracticeEnemy(dt);if(!busy)checkNpcInteraction();
     if(!busy&&!pendingNpc&&!npcUiOpen())checkBlockedPortals();
     if(!busy&&!pendingNpc&&!npcUiOpen()&&!$('gate-dialog').open)checkConditionalPortals();
     if(!busy&&!pendingNpc&&!npcUiOpen()&&!$('gate-dialog').open)checkGuildPortals();
     if(blockedFlash){blockedFlash.time-=dt;if(blockedFlash.time<=0)blockedFlash=null}
-  }
+  }else if(!busy)skillStatus.step(elapsedSeconds);
   render();if(time-hudTime>100){refresh();hudTime=time}requestAnimationFrame(tick);
 }
 setupQuickMap();
@@ -814,7 +832,9 @@ setupMonsterPractice();
 setupMonsterBook();
 setupProfessionPanel();
 setupSkillHotbar();
+skillStatus.setup();
 setupNativeInventoryUI();setupNativeInterface();
+if(document.baseURI)void skillScenes.load();
 $('equipment-close').addEventListener('click',()=>{$('equipment-dialog').close();canvas.focus({preventScroll:true})});
 $('fit').addEventListener('click',showOverview);$('close-overview').addEventListener('click',()=>{$('overview-dialog').close()});
 canvas.addEventListener('pointerdown',event=>{if(busy||event.button!==0)return;event.preventDefault();canvas.focus({preventScroll:true});const p=worldPoint(event);if(event.shiftKey){markWorldCoordinate(p);return}if(handlePreparedProfessionPoint(p))return;const exitCore=map.portals.find(g=>((p.x-g.x)/40)**2+((p.y-g.y)/28)**2<=1);if(exitCore){walkToPortal(exitCore);return}const npc=npcAt(p);if(npc){interactNpc(npc);return}const blocked=[...map.blockedPortals,...map.conditionalPortals,...(map.guildPortals||[])].find(g=>Math.hypot(p.x-g.x,p.y-g.y)<=g.triggerRadius);if(blocked){walkToBlocked(blocked);return}const gate=map.portals.find(g=>Math.hypot(p.x-g.x,p.y-g.y)<=g.triggerRadius);if(gate)walkToPortal(gate);else if(!probe(p))requestWalk(p)});

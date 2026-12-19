@@ -8,10 +8,12 @@ function demoSkillTarget(){return skillDemoState.active&&motionWorld?.mapId===ma
 function demoSkillInReach(target){return AgoAttackGeometry.contains(map,actor,target,demoSkillRule())&&AgoGrid.clearSegment(map,actor,target)}
 function cancelDemoSkill(){
   if(crossOutBodyLocked())return false;
+  skillScenes.cancel();
   if(typeof cancelProfessionPreparation==='function')cancelProfessionPreparation();
   const active=skillDemoState.active;skillDemoState.armed=false;skillDemoState.active=null;
   skillDemoState.armEpoch++;cancelCombatActionVisuals('skill');
   if(active){
+    skillDemoState.recovery=0;
     playerActionState.epoch++;playerActionState.key=null;playerActionState.nativeAction=null;playerActionState.time=0;playerActionState.queue=[];
     strawExercise.targetId=null;strawExercise.mapId=null;strawExercise.phase='idle';
     if(active.phase==='approach'){path=[];walkGoal=null;walking=false}
@@ -34,7 +36,9 @@ function beginDemoSkillCast(active,target){
   }
   characterResources.sp.current-=demoSkill.spCost;AgoResources.spendOcp(characterResources,demoSkill.ocpCost);
   active.phase=demoSkill.prepareMs?'preparing':'casting';active.elapsed=0;active.facing=target.x<actor.x?-1:target.x>actor.x?1:facing;facing=active.facing;
-  skillDemoState.recovery=(demoSkill.prepareMs+demoSkill.durationMs+demoSkill.recoveryMs)/1000;
+  const duration=demoSkill.prepareMs+demoSkill.durationMs;
+  skillDemoState.recovery=duration/1000;
+  skillStatus.begin(professionCastSkill(demoSkill.sourceSkillId||demoSkill.id),duration);
   path=[];walkGoal=null;walking=false;
   if(demoSkill.id===10471)commitCrossOut(active);
   setDemoBodyAction(active,active.phase==='preparing');
@@ -60,11 +64,15 @@ function releaseDemoSkillHit(active,target){
     beginSkillImpactEffects(skill.impactEffects,mob,active.facing);
   }
 }
-function stepDemoSkill(dt){
+function stepDemoSkill(dt,elapsedSeconds=dt){
+  skillStatus.step(elapsedSeconds);
+  skillScenes.step(dt);
   stepCommittedSkillFields(dt);
   if(typeof stepProfessionReleased==='function')stepProfessionReleased(dt);
   skillDemoState.recovery=Math.max(0,skillDemoState.recovery-dt);
-  const active=skillDemoState.active;if(!active)return;
+  if(skillDemoState.recovery<1e-7)skillDemoState.recovery=0;
+  const active=skillDemoState.active;if(!active){flushNextSlide();return}
+  if(active.scene)return;
   if(active.professionSkill){stepProfessionCast(active,dt);return}
   const skill=active.skill,target=demoSkillTarget();
   if(busy||active.mapId!==map.id||!explorerFlag('spawn')||(!target&&!active.committed)||playerWeapon?.actionFamily!==skill.family){

@@ -28,6 +28,7 @@ function licenseModifiers(){
   const row=ROUTE_DATA.resourceRules.jobRows[String(job?.id)]?.[String(job?.level)];
   if(row)result.push({kind:'job',source:'JOBATTRIB '+job.id+'/'+job.level,attributes:row.attributes,resources:row});
   if(activeSpirit)result.push({kind:'spirit',spirit:activeSpirit,source:'聖靈：'+activeSpirit});
+  result.push(...skillStatus.modifiers());
   return result;
 }
 function licenseStatSnapshot(){
@@ -163,7 +164,8 @@ function openCharacterLicense(){
   if(busy||crossOutBodyLocked())return false;
   cancelStrawAttack();cancelPlayerAction();cancelNpcInteraction();keys.clear();path=[];walkGoal=null;walking=false;
   if(licenseUiState.picker)licenseUiState.picker.hidden=true;
-  renderLicense();const dialog=$('license-dialog');if(typeof dialog.show==='function')dialog.show();else dialog.open=true;return true;
+  renderLicense();const dialog=$('license-dialog');if(typeof dialog.show==='function')dialog.show();else dialog.open=true;
+  fitNativeLicense();return true;
 }
 function openLicenseProfession(id=licenseState.currentJob){
   if(busy||crossOutBodyLocked())return false;
@@ -200,10 +202,83 @@ function renderNativeLicenseJobs(){
     button.setAttribute('aria-label',button.title);button.setAttribute('aria-pressed',String(record?.id===licenseState.currentJob));button.dataset.jobId=record?String(record.id):'';
   }
 }
+function fitNativeLicense(){
+  const dialog=$('license-dialog');
+  if(!dialog.open||!window.innerWidth)return;
+  // Scale only the original bitmap and its controls. Keep the text card at
+  // screen size, outside the clipped five-row list.
+  const zoom=Math.min(1,(window.innerWidth-16)/783,(window.innerHeight-16)/469);
+  $('license-native').parentElement.style.zoom=String(zoom);
+  dialog.style.width=783*zoom+'px';dialog.style.height=469*zoom+'px';
+  const bounds=dialog.getBoundingClientRect();
+  if(bounds.right>window.innerWidth-8)dialog.style.left=Math.max(8,window.innerWidth-bounds.width-8)+'px';
+  if(bounds.bottom>window.innerHeight-8)dialog.style.top=Math.max(8,window.innerHeight-bounds.height-8)+'px';
+}
+function hideLicenseSkillInfo(){
+  licenseUiState.selectedSkill=null;
+  if(licenseNodes.skillInfo)licenseNodes.skillInfo.hidden=true;
+}
+function showLicenseSkillInfo(row,skill,jobId){
+  const info=licenseNodes.skillInfo;
+  if(!$('license-dialog').open||!row.isConnected||licenseUiState.picker?.hidden===false)return;
+  licenseUiState.selectedSkill=skill.id;
+  const title=document.createElement('strong'),description=document.createElement('div'),requirements=document.createElement('div');
+  title.textContent=skill.name.replace(/LV(\d+)$/i,' Lv.$1')+(skill.passive?' · 被動':'');
+  description.textContent=skill.description;
+  requirements.className='skill-requirements';requirements.textContent=professionPanelRequirements(skill,jobId);
+  info.replaceChildren(title,description);
+  if(!skill.passive){
+    const numbers=document.createElement('div'),values=['SP '+skill.spCost,'OCP '+skill.ocpCost];
+    const duration=typeof AgoBuffRules!=='undefined'?AgoBuffRules.get(skill)?.durationMs:null;
+    if(skill.hpCost>0)values.push('HP '+skill.hpCost);
+    if(duration>0)values.push('持續 '+duration/1000+' 秒');
+    if(skill.recoveryMs>0)values.push('本招冷卻 '+Number((skill.recoveryMs/1000).toFixed(3))+' 秒');
+    numbers.className='skill-numbers';numbers.textContent=values.join(' · ');info.append(numbers);
+  }
+  info.append(requirements);
+  if(!skill.passive){
+    const hint=document.createElement('small');hint.textContent='雙擊施放　拖曳或右鍵加入快捷列';info.append(hint);
+  }
+  const a=row.getBoundingClientRect(),w=window.innerWidth,h=window.innerHeight;
+  info.style.maxWidth=a.left>=300?a.left-18+'px':'';
+  info.hidden=false;
+  const b=info.getBoundingClientRect();
+  let x=a.left-b.width-10,y=a.top;
+  if(x<8){
+    x=a.right+10;
+    if(x+b.width>w-8){
+      x=(w-b.width)/2;
+      y=a.top>h-a.bottom?a.top-b.height-8:a.bottom+8;
+    }
+  }
+  info.style.left=Math.max(8,Math.min(x,w-b.width-8))+'px';
+  info.style.top=Math.max(8,Math.min(y,h-b.height-8))+'px';
+}
 function setupNativeLicenseSurface(){
   if(licenseUiState.ready)return;const dialog=$('license-dialog'),panel=$('license-native'),style=document.createElement('style');
   dialog.dataset.nativeNonmodal='true';dialog.setAttribute('aria-label','冒險執照');
   style.textContent='#license-dialog{position:fixed;left:max(8px,calc(50vw - 392px));top:75px;margin:0;padding:0;width:783px;max-width:none;height:469px;border:0;border-radius:0;background:transparent;overflow:visible;box-shadow:none;z-index:35}#license-dialog>*{display:none}#license-dialog>.license-scroll{display:block;background:transparent;border-radius:0;overflow:visible;max-width:none}#license-dialog::backdrop{background:transparent}.license-native{width:783px;height:469px}.license-native .license-job{background-color:transparent;border:0;border-radius:0;color:#fff7df;text-shadow:1px 1px #1c100a}.license-native .license-adjust,.license-native .license-confirm{background-color:transparent;border:0;border-radius:0;color:#2b1b10}.license-native .license-native-close{position:absolute;left:742px;top:13px;width:15px;height:15px;padding:0;border:0;border-radius:0;background-color:transparent;color:#f5e7c7;z-index:5}.license-native .license-skill-row{position:absolute;left:0;width:261px;height:36px;min-height:0;padding:0;border:0;box-sizing:border-box;color:#231b15;background:transparent}.license-native .native-license-skill-icon{position:absolute;left:1px;top:0;width:35px;height:35px;padding:0;border:0;border-radius:0;background:transparent}.native-license-skill-icon img{display:block;width:35px;height:35px;image-rendering:pixelated}.license-native .native-license-skill-name{position:absolute;left:102px;top:2px;width:153px;font:11px/13px "Microsoft JhengHei",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#1f160e}.license-native .native-license-skill-level{position:absolute;left:43px;top:20px;width:37px;font:10px/11px Arial,sans-serif;color:#f9e6bb;text-align:center}.license-native .native-license-skill-cost{position:absolute;left:102px;top:20px;width:153px;font:10px/11px Arial,sans-serif;color:#1f160e;white-space:nowrap}.license-native .native-license-row-control{position:absolute;padding:0;border:0;border-radius:0;background-color:transparent;color:#1f160e;min-width:0;line-height:10px}.license-native .native-license-row-control:disabled{opacity:.35}.license-native .license-native-skills{background:transparent!important;overflow:hidden!important}#native-license-job-picker{position:absolute;left:61px;top:63px;width:652px;height:279px;padding:30px 12px 12px;box-sizing:border-box;background:#1b160feb;border:1px solid #b69a66;z-index:12;color:#f2dfb4;box-shadow:0 2px 10px #000b}#native-license-job-picker[hidden]{display:none}.native-license-job-picker-title{position:absolute;left:12px;top:8px;font:12px "Microsoft JhengHei";margin:0}.native-license-job-grid{display:grid;grid-template-columns:repeat(8,77px);grid-auto-rows:73px;gap:3px}.native-license-job-grid button{width:77px;height:73px;margin:0;padding:0;border:0;background:transparent;image-rendering:pixelated}.native-license-job-grid button img{display:block;width:77px;height:73px;pointer-events:none}.native-license-job-grid button:focus-visible,.native-license-job-grid button:hover{outline:1px solid #fff3b8;outline-offset:-1px}.native-license-job-grid button[aria-pressed=true]{filter:brightness(1.25)}';
+  style.textContent+=`
+#license-dialog{max-height:none;top:clamp(8px,calc(100vh - 477px),75px)}
+#license-skills.license-native-skills .license-skill-row{min-height:0;padding:0;border:0;background:linear-gradient(90deg,#1b0e06ab,#1b0e06e0);text-shadow:0 1px 2px #000;user-select:none}
+#license-skills.license-native-skills .license-skill-row:is(:hover,:focus-within){background:#563515eb;box-shadow:inset 0 0 0 1px #ffdb85}
+#license-skills.license-native-skills button{padding:0}
+#license-skills.license-native-skills .native-license-skill-name{color:#fff3d6;font:bold 13px/16px "Microsoft JhengHei",sans-serif}
+#license-skills.license-native-skills .native-license-skill-level{left:37px;width:34px;color:#ffdc8a;font:12px/13px Arial,sans-serif}
+#license-skills.license-native-skills .native-license-skill-cost{color:#ffe0a9;font:12px/14px "Microsoft JhengHei",sans-serif}
+#license-dialog>.native-skill-info{position:fixed;z-index:11;pointer-events:none;width:min(344px,calc(100vw - 16px));padding:11px 13px;border:1px solid #e0b881;border-radius:5px;box-shadow:0 3px 12px #0008;background:#1b120df7;color:#fffbef;font:14px/1.55 "Microsoft JhengHei",sans-serif;white-space:pre-line;overflow-wrap:anywhere}
+#license-dialog>.native-skill-info:not([hidden]){display:block}
+.native-skill-info strong{display:block;font-size:16px;color:#ffdd92;border-bottom:1px solid #816341;margin-bottom:6px;padding-bottom:4px}
+.native-skill-info .skill-numbers{margin-top:5px;color:#a5eaea;font-size:13px}
+.native-skill-info .skill-requirements{color:#eac997;margin-top:4px;font-size:13px}
+.native-skill-info small{display:block;border-top:1px solid #816341;margin-top:5px;padding-top:4px;color:#d7caba}
+@media(max-height:480px),(max-width:440px){#license-dialog>.native-skill-info{font-size:13px;line-height:1.4;padding:7px 10px}}
+`;
+  const info=document.createElement('div');info.className='native-skill-info';info.id='license-skill-info';
+  info.setAttribute('role','tooltip');info.hidden=true;dialog.append(info);licenseNodes.skillInfo=info;
+  dialog.addEventListener('close',hideLicenseSkillInfo);
+  dialog.addEventListener('pointerdown',event=>{if(!event.target.closest('.license-skill-row'))hideLicenseSkillInfo()});
+  window.addEventListener('resize',()=>{hideLicenseSkillInfo();fitNativeLicense()});
   document.body.append(style);const close=document.createElement('button');close.className='license-native-close';close.type='button';close.textContent='×';close.setAttribute('aria-label','關閉冒險執照');close.addEventListener('click',()=>dialog.close());nativeLicenseSkin(close,'9018');panel.append(close);licenseNodes.nativeClose=close;
   for(const [key,nodes]of licenseNodes.attributes){nativeLicenseSkin(nodes.minus,'9051');nativeLicenseSkin(nodes.plus,'9052')}
   nativeLicenseSkin(licenseNodes.confirm,'9053');
@@ -211,11 +286,12 @@ function setupNativeLicenseSurface(){
   const avatar=licensePlaced('button',{globalX:29,globalY:20,width:80,height:80},panel,'license-job');avatar.type='button';avatar.title='選擇本機試玩職業';avatar.setAttribute('aria-label',avatar.title);avatar.style.background='transparent';avatar.addEventListener('click',()=>openNativeJobPicker());licenseNodes.jobPickerTrigger=avatar;
   const list=$('license-skills');list.addEventListener('wheel',event=>{event.preventDefault();scrollNativeLicenseSkills(Math.sign(event.deltaY))},{passive:false});
   const background=panel.children[0];background.addEventListener('pointerdown',event=>{if(event.button!==0)return;const rect=dialog.getBoundingClientRect();licenseUiState.drag={x:event.clientX,y:event.clientY,left:rect.left,top:rect.top};event.preventDefault()});
-  window.addEventListener('pointermove',event=>{const drag=licenseUiState.drag;if(!drag)return;Object.assign(dialog.style,{left:Math.max(0,drag.left+event.clientX-drag.x)+'px',top:Math.max(0,drag.top+event.clientY-drag.y)+'px'})});window.addEventListener('pointerup',()=>{licenseUiState.drag=null});
+  window.addEventListener('pointermove',event=>{const drag=licenseUiState.drag;if(!drag)return;hideLicenseSkillInfo();Object.assign(dialog.style,{left:Math.max(0,Math.min(window.innerWidth-dialog.offsetWidth,drag.left+event.clientX-drag.x))+'px',top:Math.max(0,Math.min(window.innerHeight-dialog.offsetHeight,drag.top+event.clientY-drag.y))+'px'})});window.addEventListener('pointerup',()=>{licenseUiState.drag=null});
   licenseUiState.ready=true;
 }
 function openNativeJobPicker(selected=licenseState.currentJob){
   if(busy||crossOutBodyLocked())return false;if(!$('license-dialog').open&&!openCharacterLicense())return false;
+  hideLicenseSkillInfo();
   const panel=$('license-native');if(!licenseUiState.picker){
     const picker=document.createElement('div');picker.id='native-license-job-picker';const title=document.createElement('p');title.className='native-license-job-picker-title';title.textContent='職業選擇（本機試玩）';
     const close=document.createElement('button');close.className='license-native-close';Object.assign(close.style,{left:'auto',right:'9px',top:'7px'});close.textContent='×';close.setAttribute('aria-label','關閉職業選擇');close.addEventListener('click',()=>picker.hidden=true);nativeLicenseSkin(close,'9018');
@@ -242,7 +318,14 @@ function openNativeLicenseSkills(jobId=licenseState.currentJob){
 function nativeLicenseGroups(jobId){return professionPanelGroups(jobId)}
 function changeNativeLicenseRank(groupId,delta){
   if(busy||crossOutBodyLocked())return false;const jobId=licenseUiState.skillJobId||licenseState.currentJob,group=nativeLicenseGroups(jobId).find(group=>group.id===Number(groupId));if(!group)return false;
-  const {levels,index}=professionPanelRank(group,jobId),next=index+delta;if(next<0||next>=levels.length)return false;professionPanelState.ranks.set(jobId+':'+group.id,next);renderNativeLicenseSkills();return true;
+  const {levels,index}=professionPanelRank(group,jobId),next=index+delta;if(next<0||next>=levels.length)return false;
+  professionPanelState.ranks.set(jobId+':'+group.id,next);renderNativeLicenseSkills();
+  const entry=licenseUiState.cards.find(item=>item.group.id===group.id);
+  if(entry&&$('license-dialog').open){
+    const button=delta>0?entry.more:entry.less;
+    (button.disabled?entry.button:button).focus({preventScroll:true});
+  }
+  return true;
 }
 function scrollNativeLicenseSkills(delta){const groups=nativeLicenseGroups(licenseUiState.skillJobId||licenseState.currentJob);licenseUiState.skillStart=Math.max(0,Math.min(Math.max(0,groups.length-5),licenseUiState.skillStart+delta));renderNativeLicenseSkills()}
 async function useNativeLicenseSkill(id){
@@ -257,15 +340,30 @@ function renderNativeLicenseSkills(){
   licenseNodes.skillName.textContent=job?.name||'';licenseNodes.skillLevel.textContent=record?.level||1;licenseNodes.skillPoints.textContent=record?AgoCharacter.jobPoints(record):0;
   const tabs=nativeLicenseTabJobs();for(const [index,tab]of licenseNodes.tabs.entries()){const entry=tabs[index];tab.disabled=!entry;tab.title=entry?(professionJobDefinition(entry.id)?.name||''):'尚未登錄';tab.setAttribute('aria-pressed',String(entry?.id===jobId));tab.dataset.jobId=entry?String(entry.id):'';nativeLicenseSkin(tab,String(9094+index*2+(entry?.id===jobId?1:0)))}
   const groups=nativeLicenseGroups(jobId),start=Math.max(0,Math.min(licenseUiState.skillStart,Math.max(0,groups.length-5)));licenseUiState.skillStart=start;licenseUiState.cards=[];professionPanelState.cards=[];
-  const list=$('license-skills');list.replaceChildren();
+  const list=$('license-skills');hideLicenseSkillInfo();list.replaceChildren();
   groups.slice(start,start+5).forEach((group,index)=>{
     const {levels,index:rankIndex}=professionPanelRank(group,jobId),skill=levels[rankIndex];if(!skill)return;
     const row=document.createElement('div');row.className='license-skill-row';row.style.top=(index*41)+'px';row.dataset.skillId=String(skill.id);row.draggable=!skill.passive;
-    row.title=skill.name+'\n'+professionPanelRequirements(skill,jobId)+'\n'+skill.description+'\n雙擊施放；拖曳至快捷列，或右鍵放入快捷列。';
-    row.addEventListener('dragstart',event=>{if(skill.passive){event.preventDefault();return}event.dataTransfer?.setData('application/x-ago-skill',String(skill.id));event.dataTransfer?.setData('text/plain',String(skill.id));if(event.dataTransfer)event.dataTransfer.effectAllowed='copy'});
-    row.addEventListener('dblclick',()=>void useNativeLicenseSkill(skill.id));row.addEventListener('contextmenu',event=>{event.preventDefault();if(!skill.passive)assignSkillToHotbar(skill.id)});
-    const icon=document.createElement('button');icon.type='button';icon.className='native-license-skill-icon';icon.setAttribute('aria-label',skill.name+'，雙擊施放');
-    if(skill.icon?.image){const image=document.createElement('img');image.src=skill.icon.image;image.alt=skill.name;image.draggable=false;icon.append(image)}icon.addEventListener('click',()=>{licenseUiState.selectedSkill=skill.id});icon.addEventListener('dblclick',event=>{event.stopPropagation?.();void useNativeLicenseSkill(skill.id)});
+    const describe=()=>showLicenseSkillInfo(row,skill,jobId);
+    row.addEventListener('pointerenter',describe);row.addEventListener('focusin',describe);
+    row.addEventListener('pointerleave',()=>{if(!row.matches(':focus-within'))hideLicenseSkillInfo()});
+    row.addEventListener('focusout',event=>{if(!row.contains(event.relatedTarget))hideLicenseSkillInfo()});
+    row.addEventListener('dragstart',event=>{
+      if(skill.passive){event.preventDefault();return}
+      hideLicenseSkillInfo();
+      event.dataTransfer?.setData('application/x-ago-skill',String(skill.id));
+      event.dataTransfer?.setData('text/plain',String(skill.id));
+      if(event.dataTransfer)event.dataTransfer.effectAllowed='copy';
+    });
+    row.addEventListener('dblclick',event=>{if(!skill.passive&&!event.target.closest('.native-license-row-control'))void useNativeLicenseSkill(skill.id)});
+    row.addEventListener('contextmenu',event=>{event.preventDefault();if(!skill.passive)assignSkillToHotbar(skill.id)});
+    const icon=document.createElement('button');icon.type='button';icon.className='native-license-skill-icon';icon.setAttribute('aria-label',skill.name+(skill.passive?'，被動技能':'，雙擊施放，拖曳或右鍵加入快捷列'));
+    icon.setAttribute('aria-describedby','license-skill-info');
+    if(skill.icon?.image){const image=document.createElement('img');image.src=skill.icon.image;image.alt=skill.name;image.draggable=false;icon.append(image)}
+    row.addEventListener('click',event=>{
+      if(event.target.closest('.native-license-row-control'))return;
+      icon.focus({preventScroll:true});describe();
+    });
     const name=document.createElement('span');name.className='native-license-skill-name';name.textContent=group.name||skill.name.replace(/LV\d+$/i,'');const rank=document.createElement('span');rank.className='native-license-skill-level';rank.textContent='Lv.'+skill.rank;
     const costs=document.createElement('span');costs.className='native-license-skill-cost';costs.textContent=skill.passive?'被動技能':'SP '+skill.spCost+' · OCP '+skill.ocpCost;
     const minus=document.createElement('button'),plus=document.createElement('button');for(const [button,delta,id,x]of [[minus,-1,'9113',70],[plus,1,'9114',84]]){button.type='button';button.className='native-license-row-control';button.textContent=delta<0?'‹':'›';Object.assign(button.style,{left:x+'px',top:'20px',width:'10px',height:'11px'});button.setAttribute('aria-label',(delta<0?'降低':'提高')+name.textContent+'試用等級');nativeLicenseSkin(button,id);button.disabled=delta<0?rankIndex===0:rankIndex===levels.length-1;button.addEventListener('click',()=>changeNativeLicenseRank(group.id,delta))}

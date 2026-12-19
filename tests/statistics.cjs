@@ -19,11 +19,12 @@ elements.set('combat-statistics',node());
 const context={console,Map,AgoRecovery:Recovery,ROUTE_DATA:{resourceRules:{naturalRecovery:{playerHP:rule,playerSP:rule,monsterHP:rule}}},
   map:{id:41},busy:false,practiceEnemy:()=>target,practiceProbe:()=>({display:5,raw:5}),practiceState:{},
   isTestCombatTarget:t=>t.hp===undefined||t.hp>0,facing:1,strawExercise:{contacts:new Map(),feedback:new Map()},
-  AgoResources:{hitOcp:resource=>resource.ocp.current+=10},characterResources:{hp:{current:98,max:100},sp:{current:50,max:100},ocp:{current:0}},
+  AgoResources:require('../src/ago_resource_model.js'),characterResources:{hp:{current:98,max:100},sp:{current:50,max:100},ocp:{current:0}},
   updateStrawStatus:noop,beginImpactVisual:noop,document:{createElement:node},$:id=>elements.get(id),canvas:{focus:noop},
   attackInspector:{frameMs:1000/60},attackInspectorSnapshot:()=>({rate:20})};
 vm.createContext(context);const run=code=>vm.runInContext(code,context);
 run(fs.readFileSync('combat_statistics_runtime.js','utf8'));
+run(fs.readFileSync('skill_status_runtime.js','utf8'));
 function sourceFunction(file,name){const code=fs.readFileSync(file,'utf8'),start=code.indexOf('function '+name+'('),end=code.indexOf('\nfunction ',start+1);assert(start>=0);return code.slice(start,end<0?undefined:end)}
 run(sourceFunction('monster_practice_runtime.js','applyPracticeContact'));
 run(sourceFunction('attack_projectile_runtime.js','recordStrawContact'));

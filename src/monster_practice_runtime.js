@@ -10,6 +10,7 @@ function practiceEnemy(){return motionWorld?.mapId===map.id?motionWorld.monsters
 function isTestCombatTarget(target){return !!target&&(target.practice?target.hp>0:target.monsterId===189)}
 function practiceModel(target=practiceEnemy()){return target&&(motionData.bookMonsters?.[String(target.sequence)]||motionDefinition('monsters',target.sequence))}
 function clearPracticeEncounter(){
+  practiceState.incoming=null;practiceState.feedback=null;
   practiceState.targetId=null;practiceState.pose=null;practiceState.poseTime=0;practiceState.contactsReceived=0;practiceState.last=null;
 }
 function practiceSpawnPoint(){
@@ -62,6 +63,7 @@ function applyPracticeContact(target,context={}){
   // separate until that formula is known; ordinary hits use a labelled fan baseline.
   const result=context.skillId?null:practiceProbe('physical',target,'neutral'),damage=result?.display??0;
   target.hp=Math.max(0,target.hp-damage);practiceState.last={kind:context.skillId?'skill_hit_only':'basic_reference',damage,raw:result?.raw??null};
+  practiceState.incoming=null;
   practiceState.pose=target.hp<=0?'Dead':'Hurt';practiceState.poseTime=0;target.path=[];target.walking=false;target.speed=0;target.dead=target.hp<=0;
   return {accepted:true,damage,damageKnown:!context.skillId&&!!result,label:context.skillId?'技能HIT（倍率待接）':damage+' · 基準傷害'};
 }
@@ -82,23 +84,73 @@ function drawPracticeEnemy(target){
   ctx.save();ctx.translate(target.x,target.y);ctx.scale(flip?-(model.zoomX||1):model.zoomX||1,model.zoomY||1);
   ctx.drawImage(im,frame.sx,frame.sy,frame.width,frame.height,-asset.origin_x,-asset.origin_y,frame.width,frame.height);ctx.restore();
   text(target.name+' · Lv.'+target.definition.level,target.x,target.y-asset.origin_y*(model.zoomY||1)-13,'#ffe6a5');
+  if(target.stunSeconds>0)text('昏迷',target.x,target.y-asset.origin_y*(model.zoomY||1)-34,'#ffe690');
   const w=120;ctx.fillStyle='#121820';ctx.fillRect(target.x-w/2,target.y+10,w,8);ctx.fillStyle=target.dead?'#777':'#e87975';ctx.fillRect(target.x-w/2,target.y+10,w*target.hp/target.maxHp,8);
   return true;
 }
 function stepPracticeEnemy(dt){
   const target=practiceEnemy();if(!target)return;
+  if(target.stunSeconds>0)target.stunSeconds=Math.max(0,target.stunSeconds-dt);
+  if(practiceState.feedback)practiceState.feedback.left-=dt;
   if(practiceState.pose){
     practiceState.poseTime+=dt;const action=practiceEnemyAction();
+    const incoming=practiceState.incoming;
+    if(incoming&&practiceState.poseTime>=incoming.contact){
+      practiceState.incoming=null;
+      if(target.id===incoming.id&&practiceState.pose===incoming.pose&&!target.dead){
+        const result=practiceInReach(target)?skillStatus.receive(target,'physical'):null;
+        const message=({immune:'神行滑步 · 無敵',block:'格檔成功',counter:'逆流反擊',hit:'受到物理攻擊'})[result]||'未接觸';
+        practiceState.feedback={message,left:1.1};
+        skillDemoState.message='受擊測試 · '+message;
+        say('受擊測試 · '+message);
+      }
+    }
     if(practiceState.pose!=='Dead'&&(!action||practiceState.poseTime>=action.totalTicks/action.ticksPerSecond)){practiceState.pose=null;practiceState.poseTime=0}
   }
-  target.speed=!target.dead&&!practiceState.pose&&($('practice-roam')?.checked??practiceState.roam)?60:0;
+  target.speed=!target.dead&&!practiceState.pose&&!(target.stunSeconds>0)&&($('practice-roam')?.checked??practiceState.roam)?60:0;
   if(!target.speed){target.path=[];target.walking=false}
+}
+// Deliberately opt-in: the practice enemy only attacks once per test.
+// No player HP is deducted while the player's max HP is unknown.
+function practiceInReach(target){
+  return Math.max(Math.abs(target.x-actor.x),Math.abs(target.y-actor.y))<=map.cellSize*4&&AgoGrid.clearSegment(map,actor,target);
+}
+function canTestIncoming(){
+  return skillStatus.armed()||playerWeapon?.actionFamily==='W07';
+}
+function testPhysicalStrike(){
+  if(!inTestArena()||busy||crossOutBodyLocked()||practiceState.incoming||!canTestIncoming())return false;
+  if(!slideInProgress()&&(skillDemoState.active||playerIsSwinging())){say('請等目前動作結束再試。');return false}
+  let target=practiceEnemy();
+  if(!target){
+    if(slideInProgress()){say('請先放入練習魔物再測試滑步。');return false}
+    const point=[3,-3,2,-2,1,-1].map(n=>({x:actor.x+n*map.cellSize,y:actor.y}))
+      .find(p=>AgoGrid.clearSegment(map,actor,p));
+    if(!point){say('請到較空曠的地方測試。');return false}
+    if(!spawnPracticeEnemy('21'))return false;
+    target=practiceEnemy();Object.assign(target,point,{home:{...point},sourceTagPoint:{...point}});
+  }
+  if(target.dead){say('練習魔物已倒下，請先在圖鑑重置魔物。');return false}
+  if(!practiceInReach(target)){say('請靠近 '+target.name+' 到四格內，並避開障礙。');return false}
+  return showPracticePose('attack');
 }
 function showPracticePose(kind){
   const target=practiceEnemy(),model=practiceModel();if(!target||!model)return false;
-  cancelStrawAttack();cancelPlayerAction();target.path=[];target.speed=0;target.walking=false;
+  if(kind==='attack'&&target.stunSeconds>0){say('魔物昏迷中，暫時無法攻擊。');return false}
   const attacks=Object.keys(model.actions).filter(k=>/^at\d+$/i.test(k));
+  if(kind==='attack'&&!attacks.length){say('這隻魔物沒有可用的攻擊動作。');return false}
+  const testingSlide=kind==='attack'&&(slideInProgress()||professionCastState.nextSlide||professionCastSkill(professionCastState.preparedId)?.groupId===84);
+  if(!testingSlide){cancelStrawAttack();cancelPlayerAction()}
+  target.path=[];target.speed=0;target.walking=false;
   practiceState.pose=kind==='attack'?attacks[practiceState.attackIndex++%attacks.length]:kind;
+  practiceState.incoming=null;
+  if(kind==='attack'&&canTestIncoming()&&!target.dead){
+    const pose=practiceState.pose,a=model.actions[pose];
+    target.hasMoved=true;target.facing=actor.x<target.x?-1:1;
+    // No per-monster hit frames in this pack. Test the midpoint explicitly.
+    practiceState.incoming={id:target.id,pose,contact:a.totalTicks/a.ticksPerSecond/2};
+    skillStatus.refresh();
+  }
   practiceState.poseTime=0;return true;
 }
 function refreshPracticePanel(){

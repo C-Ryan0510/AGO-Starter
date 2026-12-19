@@ -73,9 +73,15 @@ function nativeInventoryPositionTooltip(panel,detail){
   detail.style.width=width+'px';detail.style.left=(left-rect.left)+'px';
 }
 function nativeInventoryTooltip(id,catalog=false,show=true){const node=nativeInventoryUiState.nodes[catalog?'catalogDetail':'bagDetail'];if(!node)return;node.hidden=!show;if(show){node.textContent=nativeInventoryItemDescription(nativeInventoryItem(id));nativeInventoryPositionTooltip(nativeInventoryUiState.nodes[catalog?'catalog':'bag'],node)}}
+function validPreviewShield(item,main=professionHeldItem()){
+  if(!item||item.slot!=='offhand'||item.category!=='盾'||!testBag.get(item.id))return false;
+  if(!item.allowedJobs?.includes(licenseState.currentJob)||!inTestArena()&&item.levelRequirement>licenseState.level)return false;
+  return !main||!['W03','W04','W14','W16','W19'].includes(professionItemFamily(main));
+}
 function nativeInventoryCanEquip(item){
   if(!item)return {ok:false,reason:'請先選擇物品。'};
   if(!(testBag.get(item.id)>0))return {ok:false,reason:'背包沒有這件物品。'};
+  if(item.slot==='offhand'&&item.category==='盾')return validPreviewShield(item)?{ok:true}:{ok:false,reason:'請確認職業、等級，並先卸下雙手武器。'};
   if(item.slot==='mainhand')return weaponEligibility(item.id);
   if(item.slot==='accessory'&&ROUTE_DATA.items.equipment.accessoryItemIds.includes(item.id))return {ok:true};
   return {ok:false,reason:'此物品的裝備／使用效果尚未接入；原始說明可查看。'};
@@ -84,7 +90,9 @@ async function nativeInventoryEquip(id=nativeInventoryUiState.selectedId,preferr
   if(nativeInventoryLocked())return false;const item=nativeInventoryItem(id),check=nativeInventoryCanEquip(item);
   if(!check.ok){nativeInventoryMessage(check.reason);return false}
   let accepted;
-  if(item.slot==='accessory'&&['accessory1','accessory2'].includes(preferredSlot)){
+  if(item.slot==='offhand'&&item.category==='盾'){
+    nativeInventoryStop();registerArenaItem(item.id);equipment.offhand=item.id;accepted=true;refreshEquipmentDisplay();
+  }else if(item.slot==='accessory'&&['accessory1','accessory2'].includes(preferredSlot)){
     equipment[preferredSlot]=item.id;const picker=$('equip-'+preferredSlot);if(picker)picker.value=String(item.id);accepted=updateEquipment();
   }else accepted=equipFromTestBag(item.id);
   if(!accepted){nativeInventoryMessage($('arena-notice')?.textContent||'無法裝備。');return false}
@@ -93,7 +101,8 @@ async function nativeInventoryEquip(id=nativeInventoryUiState.selectedId,preferr
 }
 async function nativeInventoryUnequip(slot){
   if(nativeInventoryLocked()||!equipment[slot])return false;
-  if(!['mainhand','accessory1','accessory2'].includes(slot)){nativeInventoryMessage('此槽尚未接入裝卸。');return false}
+  if(!['mainhand','offhand','accessory1','accessory2'].includes(slot)){nativeInventoryMessage('此槽尚未接入裝卸。');return false}
+  if(slot==='offhand')nativeInventoryStop();
   equipment[slot]=0;const picker=typeof $==='function'?$('equip-'+slot):null;if(picker)picker.value='0';
   if(slot==='mainhand')await loadPlayerWeapon(0);refreshEquipmentDisplay();nativeInventoryMessage('已卸下裝備。');refreshNativeInventoryUI();if(typeof refreshSkillHotbar==='function')refreshSkillHotbar();return true;
 }
@@ -156,7 +165,7 @@ function nativeInventoryBuildEquipment(){
     button.addEventListener('focus',()=>{if(equipment[slot.id])describe(equipment[slot.id])});button.addEventListener('blur',()=>describe(null,false));
     button.addEventListener('dblclick',()=>void nativeInventoryUnequip(slot.id));button.addEventListener('dragover',event=>event.preventDefault());
     button.addEventListener('contextmenu',event=>{event.preventDefault();void nativeInventoryUnequip(slot.id)});
-    button.addEventListener('drop',event=>{event.preventDefault();const id=Number(event.dataTransfer?.getData('application/x-ago-item')||event.dataTransfer?.getData('text/plain'));const item=nativeInventoryItem(id),matches=slot.id==='mainhand'&&item?.slot==='mainhand'||slot.id.startsWith('accessory')&&item?.slot==='accessory';if(!matches){nativeInventoryMessage('這件物品不能裝入'+slot.name+'。');return}void nativeInventoryEquip(id,slot.id)});
+    button.addEventListener('drop',event=>{event.preventDefault();const id=Number(event.dataTransfer?.getData('application/x-ago-item')||event.dataTransfer?.getData('text/plain'));const item=nativeInventoryItem(id),matches=slot.id==='offhand'&&item?.slot==='offhand'||slot.id==='mainhand'&&item?.slot==='mainhand'||slot.id.startsWith('accessory')&&item?.slot==='accessory';if(!matches){nativeInventoryMessage('這件物品不能裝入'+slot.name+'。');return}void nativeInventoryEquip(id,slot.id)});
     panel.append(button);state.equipmentSlots.set(slot.id,button);
   }
   panel.append(detail);state.nodes.equipment=panel;

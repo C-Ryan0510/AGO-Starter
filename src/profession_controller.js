@@ -1,6 +1,11 @@
 // Local profession preview controller. Native job/weapon restrictions are kept
 // separate from unrecovered account progression and server skill effects.
 const professionControllerData=ROUTE_DATA.professionSkills||{};
+// Party morale includes the caster in the solo preview, even when the
+// optional timeline pack is absent or has not registered yet.
+for(const row of Object.values(professionControllerData.skills||{})){
+  if(row.groupId===18&&row.targetMode==='PARTY')row.targetMode='SELF';
+}
 const professionControllerState={changing:false,message:'',weaponCache:new Map()};
 function professionJobDefinition(id){
   const rows=professionControllerData.jobs||[];
@@ -26,13 +31,19 @@ function professionControllerNotice(message){
   return false;
 }
 function professionLastControllerMessage(){return professionControllerState.message}
-function professionAllowedJobs(skill){
-  // A decoded allowedJobIds list is authoritative, even when it is empty.
-  if(Array.isArray(skill.allowedJobIds))return skill.allowedJobIds.map(Number);
-  if(Array.isArray(skill.usableJobs)&&skill.usableJobs.length)return skill.usableJobs.map(Number);
-  if(Array.isArray(skill.jobIds))return skill.jobIds.map(Number);
-  return (skill.learnJobs||[]).map(row=>Number(row.jobId));
+function professionSkillUsage(skill){
+  // usableJobs is MAGIC.XML 可用職業限制. The exporter fills allowedJobIds
+  // from learning jobs when this field is empty. Do not use that fallback
+  // as a cast restriction. Older rows without usableJobs keep their allow-list.
+  const sources=(skill.jobIds??skill.learnJobs?.map(row=>row.jobId)??[]).map(Number);
+  const restrictions=Array.isArray(skill.usableJobs)?skill.usableJobs:skill.allowedJobIds??sources;
+  const shared=Array.isArray(skill.usableJobs)&&!restrictions.length&&sources.length>0;
+  const records=licenseState.jobs.filter(job=>sources.includes(Number(job.id)));
+  const learnedRank=Math.max(0,...records.map(job=>Number(job.learned?.[skill.groupId]||0)));
+  return {sources,shared,restrictedTo:restrictions.map(Number),registered:records.length>0,
+    learnedRank,learned:learnedRank>=Number(skill.rank||1)};
 }
+function professionJobNames(ids){return ids.map(id=>professionJobDefinition(id)?.name||String(id)).join('／')}
 function professionHeldItem(){
   const id=typeof equipment!=='undefined'?Number(equipment.mainhand):0;if(!id)return null;
   return (typeof registeredItems!=='undefined'?registeredItems.get(id):null)||
@@ -57,12 +68,21 @@ function professionSkillAccess(input,options={}){
   if(!skill)return deny('原資料沒有這個技能等級');
   if(professionControllerLocked())return deny(typeof crossOutBodyLocked==='function'&&crossOutBodyLocked()?'大十字斬切尚未結束，無法切換或施放':'角色正在切換或載入中');
   if(skill.passive||skill.execution?.kind==='passive')return deny('被動技能尚未套用能力效果，不能主動施放');
-  const job=professionCurrentJob();if(!job||!professionAllowedJobs(skill).includes(Number(job.id)))return deny('目前職業無法施放這個技能');
+  const job=professionCurrentJob(),usage=professionSkillUsage(skill);
+  if(!job)return deny('找不到目前職業');
+  if(!usage.shared&&!usage.restrictedTo.includes(Number(job.id)))
+    return deny(usage.restrictedTo.length?'職業限定 '+professionJobNames(usage.restrictedTo):'目前職業無法施放這個技能');
+  // The local demo lets registered jobs try skills without spending points.
+  // A stale shortcut alone cannot unlock another skill tree or learned rank.
+  if(usage.shared&&!usage.registered)return deny('請先登錄可學習此技能的職業 '+professionJobNames(usage.sources));
+  if(usage.shared&&!usage.sources.includes(Number(job.id))&&usage.learnedRank>0&&!usage.learned)
+    return deny('目前已學至 Lv.'+usage.learnedRank+'，請選擇已學等級跨職施放');
   if(!skill.execution?.supported)return deny('此技能的原生動作／效果尚未接入，暫不能施放');
   if(!['attack','heal','buff','movement','special'].includes(skill.execution.kind))return deny('此技能的效果類型尚未解析');
   if(!['SELF','ENTITY','GROUND'].includes(targetMode))return deny(targetMode==='PARTY'?'隊伍目標尚未建立':targetMode==='OWNER'?'寵物與主人目標尚未建立':'此技能的施放目標尚未解析');
   const restriction=professionWeaponRestriction(skill);
-  if(restriction.unknown.length)return deny(restriction.unknown.includes('盾')?'需要副手盾；副手裝備尚未接入':'尚未接入武器限制：'+restriction.unknown.join('／'));
+  if(restriction.unknown.includes('盾')&&!validPreviewShield(arenaItem(equipment.offhand)))return deny('需要裝備副手盾。');
+  if(restriction.unknown.some(k=>k!=='盾'))return deny('尚未接入武器限制：'+restriction.unknown.join('／'));
   const item=professionHeldItem();
   if(item&&!professionItemAllowed(item,job.id))return deny('目前職業無法裝備手上的武器，請更換或卸下');
   if(restriction.families.length&&!restriction.families.includes(professionItemFamily(item))){
@@ -72,7 +92,7 @@ function professionSkillAccess(input,options={}){
   if(typeof professionExecutionSupport==='function'){
     const support=professionExecutionSupport(skill,options);if(support===false||support?.ok===false)return deny(support?.reason||'這個技能的效果尚未接入');
   }
-  const kind=skill.execution.kind,note=kind==='buff'||kind==='special'?'可預覽原始施放特效；伺服器狀態效果尚未套用':
+  const kind=skill.execution.kind,note=kind==='buff'||kind==='special'?'施放後可在角色狀態查看持續效果，部分數值尚待驗證':
     kind==='heal'?'治療基值可預覽，完整能力修正仍待核對':kind==='attack'?'依原始時序展示動作與HIT；正式傷害公式仍待核對':'';
   return {ok:true,canPrepare:true,targetMode,reason:'',note};
 }

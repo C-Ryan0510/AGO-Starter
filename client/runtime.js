@@ -418,7 +418,7 @@ function setExplorerFlag(id,value){explorerSettings[id]=!!value;const node=docum
 (function(root){
   'use strict';
   const clock=()=>({elapsedMs:0,signature:null});
-  function step(resource,timer,dt,rule,{dead=false}={}){
+  function step(resource,timer,dt,rule,{dead=false,amountBonus=0}={}){
     if(!Number.isFinite(dt*1000)||typeof dt!=='number'||dt<0)throw new TypeError('Invalid recovery elapsed time');
     const configured=rule?.enabled===true&&Number.isFinite(rule.intervalMs)&&rule.intervalMs>0&&
       (Number.isFinite(rule.flatAmount)||Number.isFinite(rule.percentMaximum));
@@ -433,12 +433,227 @@ function setExplorerFlag(id,value){explorerSettings[id]=!!value;const node=docum
     timer.elapsedMs+=dt*1000;
     const pulses=Math.floor((timer.elapsedMs+1e-7)/rule.intervalMs);
     timer.elapsedMs=Math.max(0,timer.elapsedMs-pulses*rule.intervalMs);
-    const amount=Math.floor(flat+resource.max*percent/100),before=resource.current;
+    // Amount bonuses do not reset the interval or modify the tick clock.
+    const amount=Math.floor((flat+resource.max*percent/100)*(1+amountBonus)),before=resource.current;
     resource.current=Math.min(resource.max,Math.max(0,before)+pulses*amount);
     return {configured:true,pulses,restored:resource.current-before};
   }
   const api={clock,step};root.AgoRecovery=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);
+
+// update5/setting/big5/MAGIC.XML, six base jobs, 19 friendly status groups.
+// 持續時間 is in seconds. 後置時間 is already skill.recoveryMs in the preview.
+// Neither the cast animation nor cooldown sets a status's lifetime. Excludes
+// traps, hostile effects, instant heals/cleanses and 隱藏狀態 movement locks.
+(function(root){
+  'use strict';
+  // Group -> first skill ID, rank count, duration (seconds or per-rank list).
+  const durations={
+    9:   [10046,5,[20,30,40,50,60]],                // 魔物偽裝
+    12:  [10066,5,[12,24,36,48,60]],                // 忘卻痛覺
+    15:  [10091,5,30],                              // 鬥志燃燒
+    16:  [10101,5,[20,30,40,50,60]],                // 全心全力
+    17:  [10111,5,60],                              // 活氧呼吸
+    18:  [10121,5,60],                              // 鼓舞士氣
+    21:  [10421,5,30],                              // 順流格檔
+    22:  [10426,10,15],                             // 逆流斬切
+    29:  [10491,10,[15,20,25,30,35,40,45,50,55,60]],// 殘影劍技
+    30:  [10501,10,60],                             // 滴血開鋒
+    34:  [10831,10,[30,30,60,60,90,90,120,120,150,150]], // 心神集中
+    63:  [11636,5,180],                             // 輕靈術
+    65:  [11703,10,60],                             // 痊癒賜福
+    67:  [11652,5,300],                             // 威力賜福
+    68:  [11657,5,300],                             // 鐵壁賜福
+    69:  [11662,5,300],                             // 精巧賜福
+    72:  [11673,10,60],                             // 背德之勢
+    79:  [12041,5,[20,30,40,50,60]],                // 潛伏
+    190: [11723,5,60]                               // 信念賜福
+  };
+  function get(skill){
+    if(!skill||skill.passive)return null;
+    const {groupId,rank}=skill,entry=durations[groupId];
+    if(!Number.isInteger(groupId)||!entry||!Number.isInteger(rank)||rank<1||rank>entry[1])return null;
+    if(skill.id!=null&&skill.id!==entry[0]+rank-1)return null;
+    const seconds=Array.isArray(entry[2])?entry[2][rank-1]:entry[2];
+    const rule={durationMs:seconds*1000,trigger:null};
+    const buff={kind:'buff',source:skill.name};
+    switch(groupId){
+      case 9:rule.breakOnHit=true;break;
+      case 12:rule.preventStagger=true;break;
+      case 15:rule.ocpPerHitBonus=2*rank;break;
+      case 16:rule.maxBasicDamage=true;break;
+      case 17:rule.hpRecoveryRate=rank/5;break;
+      case 18:rule.spRecoveryRate=rank/10;break;
+      // Both active buffs react only to an incoming physical attack. The
+      // linked action for 22 is 16541..16550, applying stun status 17684.
+      case 21:
+        return {...rule,trigger:'block',chance:(20+10*rank)/100,once:false};
+      case 22:
+        return {...rule,trigger:'counter',chance:1,once:true,linkedId:16540+rank,
+          counterRange:4,counterHitMs:284,counterActionMs:334,stunMs:2000,
+          counterDamagePercent:170+33*rank};
+      // 29 has no confirmed per-rank ASPD multiplier.
+      case 30:
+        rule.modifierWeaponFamilies=['W02','W03','W14','W07','W17'];
+        rule.modifier={...buff,percentStats:{attack:rank}};
+        rule.intervalMs=1000;rule.hpPerTick=-rank;break;
+      case 34:{
+        const value=Math.ceil(rank/2);
+        rule.moveSpeedPercent=-30;
+        rule.modifier={...buff,percentStats:{attack:rank,hit:rank},
+          resources:{HP:value,HP定義:'最大值百分比',MP:value,MP定義:'最大值百分比'}};
+        break;
+      }
+      case 63:rule.moveSpeedPercent=5+5*rank;break;
+      // 作用間隔 is in tenths of a second. Formula 1 also depends on FAI.
+      case 65:rule.intervalMs=1500;rule.baseHeal=4*rank;break;
+      case 67:rule.modifier={...buff,attributes:{strength:2*rank,intelligence:2*rank}};break;
+      case 68:rule.modifier={...buff,attributes:{vitality:2*rank,faith:2*rank}};break;
+      case 69:rule.modifier={...buff,attributes:{dexterity:2*rank,agility:2*rank}};break;
+      // Applies only to basic attacks, separate from the panel CRITICAL.
+      case 72:rule.basicCriticalBonusPercent=5*rank;break;
+      case 79:rule.moveSpeedPercent=-25;rule.breakOnHit=true;rule.breakOnAction=true;break;
+      // Lower ranks have a chance to avoid stagger. Its exact roll is unknown.
+      case 190:if(rank===5)rule.preventStagger=true;break;
+    }
+    return rule;
+  }
+  const api={get};root.AgoBuffRules=api;
+  if(typeof module!=='undefined'&&module.exports)module.exports=api;
+})(globalThis);
+
+// Per-character timers. The simulation advances these once per tick. The HUD
+// can be rebuilt, the player can move or switch jobs, and the timers survive.
+const skillStatus=(()=>{
+  const buffs=new Map(),cooldowns=new Map(),badges=new Map();
+  let now=0,host,trial;
+  const seconds=ms=>Math.ceil(ms/1000);
+  const name=s=>s.name.replace(/\s*LV\s*\d+$/i,'');
+  const remaining=s=>Math.max(0,(cooldowns.get(s?.groupId)||0)-now);
+  const cooldownSeconds=s=>{
+    const ms=remaining(s);
+    return ms<1000?Math.ceil(ms/100)/10:seconds(ms);
+  };
+  function reason(s){
+    const rest=cooldownSeconds(s);
+    if(rest>0)return name(s)+' 冷卻中，剩 '+rest+' 秒。';
+    return '';
+  }
+  function begin(s,delayMs){
+    // Skill ranks share their group's cooldown. An active body animation
+    // occupies the caster, but its long cooldown never occupies the caster.
+    if(s.recoveryMs>0)cooldowns.set(s.groupId,now+delayMs+s.recoveryMs);
+    // Keep a previous application until the replacement actually lands.
+    breakOn('breakOnAction',s.groupId);
+  }
+  function usable(b){
+    if(!b)return false;
+    const families=b.rule.modifierWeaponFamilies||(b.rule.trigger?b.skill.weaponFamilies:null);
+    return !families?.length||families.includes(playerWeapon?.actionFamily);
+  }
+  function sum(field){
+    let value=0;
+    for(const b of buffs.values())if(usable(b))value+=b.rule[field]||0;
+    return value;
+  }
+  function armed(){return usable(buffs.get(21))||usable(buffs.get(22))}
+  function modifiers(){
+    const result=[];
+    for(const b of buffs.values())if(b.rule.modifier&&usable(b))result.push(b.rule.modifier);
+    return result;
+  }
+  function changed(){
+    refresh();
+    refreshEquipmentDisplay();
+    refreshSkillHotbar();
+  }
+  function activate(skill,late=0){
+    const rule=AgoBuffRules.get(skill);
+    if(!rule||late>=rule.durationMs)return false;
+    buffs.set(skill.groupId,{skill,rule,end:now+rule.durationMs-Math.max(0,late)});
+    changed();return true;
+  }
+  function breakOn(field,exceptGroup){
+    let dirty=false;
+    for(const [key,b] of buffs)if(key!==exceptGroup&&b.rule[field]){buffs.delete(key);dirty=true}
+    if(dirty)changed();
+  }
+  function step(dt){
+    now+=dt*1000;
+    let dirty=false;
+    for(const [id,end] of cooldowns)if(end<=now+1e-6)cooldowns.delete(id);
+    for(const [id,b] of buffs)if(b.end<=now+1e-6){buffs.delete(id);dirty=true}
+    if(dirty)changed();
+  }
+  function receive(source,kind,roll=Math.random){
+    if(!source?.practice||source!==practiceEnemy()||!isTestCombatTarget(source)||
+      !explorerFlag('spawn')||!AgoGrid.clearSegment(map,actor,source))return null;
+    // Only new hit checks. A held pose or trailing shadow grants no protection.
+    if((kind==='physical'||kind==='magic')&&slideInProgress())return 'immune';
+    if(kind!=='physical')return null;
+    const counter=buffs.get(22),guard=buffs.get(21);
+    const range=Math.max(Math.abs(source.x-actor.x),Math.abs(source.y-actor.y))/map.cellSize;
+    // A one-shot counter has priority in this local test when both are armed.
+    // Never consume it on a miss, a spell or an out-of-reach attacker.
+    const reply=usable(counter)&&range<=counter.rule.counterRange?counter:null;
+    const block=!reply&&usable(guard)&&roll()<guard.rule.chance?guard:null;
+    const reaction=reply||block;
+    if(reaction){
+      if(reaction.rule.once){buffs.delete(reaction.skill.groupId);changed()}
+      skillScenes.respond(reaction,source);
+    }
+    if(!block)breakOn('breakOnHit');
+    return reply?'counter':block?'block':'hit';
+  }
+  function setup(){
+    host=$('active-buffs');if(!host)return;
+    trial=document.createElement('button');trial.type='button';trial.id='test-incoming';
+    trial.textContent='受擊測試';trial.hidden=true;
+    trial.addEventListener('click',()=>{testPhysicalStrike();canvas.focus({preventScroll:true})});
+    host.append(trial);
+  }
+  function createBadge(id,b){
+    const item=document.createElement('span'),img=document.createElement('img');
+    item.className='effect-badge';item.tabIndex=0;item.dataset.groupId=String(id);
+    img.alt='';img.src=b.skill.icon?.image||b.skill.icon;
+    const time=document.createElement('b'),hint=document.createElement('span');
+    hint.className='effect-detail';hint.setAttribute('role','tooltip');
+    item.append(img,time,hint);host.append(item);
+    function fit(){
+      const rect=item.getBoundingClientRect(),viewport=host.parentElement.getBoundingClientRect();
+      hint.style.left=Math.min(0,viewport.right-rect.left-hint.offsetWidth-6)+'px';
+      hint.style.top=rect.bottom+hint.offsetHeight+8>viewport.bottom?(-hint.offsetHeight-5)+'px':'41px';
+    }
+    item.addEventListener('pointerenter',fit);item.addEventListener('focus',fit);
+    return {item,time,hint,skill:b.skill};
+  }
+  function refresh(){
+    if(!host)return;
+    for(const [id,node] of badges)if(node.skill!==buffs.get(id)?.skill){
+      node.item.remove();badges.delete(id);
+    }
+    for(const [id,b] of buffs){
+      let node=badges.get(id);
+      if(!node){node=createBadge(id,b);badges.set(id,node)}
+      const left=seconds(b.end-now),active=usable(b);
+      if(node.left===left&&node.active===active)continue;
+      node.left=left;node.active=active;node.item.dataset.inactive=String(!active);
+      node.time.textContent=left+'s';
+      const timedOnly=[9,12,16,17,29,65,72,190].includes(id);
+      const status=!active?'武器不符，暫停生效':b.rule.trigger?'等待物理受擊':timedOnly?'僅顯示時效':'持續中';
+      const info=name(b.skill)+' Lv.'+b.skill.rank+' · '+left+' 秒';
+      node.hint.textContent=info+'\n'+status+'\n'+b.skill.description;
+      node.item.setAttribute('aria-label',info);
+    }
+    trial.hidden=!(inTestArena()&&canTestIncoming());
+    if(!trial.hidden){
+      const title=practiceEnemy()?'讓練習魔物對你發動一次物理攻擊':'在身旁放入嗥並測試一次物理攻擊';
+      if(trial.title!==title)trial.title=title;
+      trial.disabled=busy||crossOutBodyLocked()||!!practiceState.incoming;
+    }
+  }
+  return {begin,activate,breakOn,step,receive,remaining,cooldownSeconds,reason,sum,modifiers,armed,setup,refresh,get:id=>buffs.get(id)};
+})();
 
 // Observation only: effective HP deltas, never inferred damage or game rules.
 // A fixed 101-bucket ring keeps ten seconds of samples at 100ms resolution.
@@ -521,9 +736,9 @@ const naturalRecoveryRules=ROUTE_DATA.resourceRules.naturalRecovery;
 const resourceRecoveryState={hp:AgoRecovery.clock(),sp:AgoRecovery.clock(),enemyId:null,enemy:AgoRecovery.clock()};
 function stepResourceRecovery(dt){
   if(busy)return;
-  const playerRecovery=AgoRecovery.step(characterResources.hp,resourceRecoveryState.hp,dt,naturalRecoveryRules?.playerHP,{dead:characterResources.hp.current===0});
+  const playerRecovery=AgoRecovery.step(characterResources.hp,resourceRecoveryState.hp,dt,naturalRecoveryRules?.playerHP,{dead:characterResources.hp.current===0,amountBonus:skillStatus.sum('hpRecoveryRate')});
   if(typeof noteCombatRecovery==='function')noteCombatRecovery('player',playerRecovery.restored);
-  AgoRecovery.step(characterResources.sp,resourceRecoveryState.sp,dt,naturalRecoveryRules?.playerSP,{dead:characterResources.hp.current===0});
+  AgoRecovery.step(characterResources.sp,resourceRecoveryState.sp,dt,naturalRecoveryRules?.playerSP,{dead:characterResources.hp.current===0,amountBonus:skillStatus.sum('spRecoveryRate')});
   const enemy=practiceEnemy();
   if(resourceRecoveryState.enemyId!==enemy?.id){resourceRecoveryState.enemyId=enemy?.id||null;resourceRecoveryState.enemy=AgoRecovery.clock()}
   if(enemy){const hp={current:enemy.hp,max:enemy.maxHp};
@@ -564,6 +779,7 @@ function buildResourceHud(variant){
     panel.append(node);resourceHud.fields.set(key,node);
   }
   const legend=$('movement-legend');legend.style.top=(layout.height+18)+'px';
+  const effects=$('active-buffs');if(effects)effects.style.top=(layout.height+12)+'px';
 }
 function refreshResourceHud(){
   if(!resourceHud.ready)return;
@@ -618,6 +834,7 @@ function licenseModifiers(){
   const row=ROUTE_DATA.resourceRules.jobRows[String(job?.id)]?.[String(job?.level)];
   if(row)result.push({kind:'job',source:'JOBATTRIB '+job.id+'/'+job.level,attributes:row.attributes,resources:row});
   if(activeSpirit)result.push({kind:'spirit',spirit:activeSpirit,source:'聖靈：'+activeSpirit});
+  result.push(...skillStatus.modifiers());
   return result;
 }
 function licenseStatSnapshot(){
@@ -753,7 +970,8 @@ function openCharacterLicense(){
   if(busy||crossOutBodyLocked())return false;
   cancelStrawAttack();cancelPlayerAction();cancelNpcInteraction();keys.clear();path=[];walkGoal=null;walking=false;
   if(licenseUiState.picker)licenseUiState.picker.hidden=true;
-  renderLicense();const dialog=$('license-dialog');if(typeof dialog.show==='function')dialog.show();else dialog.open=true;return true;
+  renderLicense();const dialog=$('license-dialog');if(typeof dialog.show==='function')dialog.show();else dialog.open=true;
+  fitNativeLicense();return true;
 }
 function openLicenseProfession(id=licenseState.currentJob){
   if(busy||crossOutBodyLocked())return false;
@@ -790,10 +1008,83 @@ function renderNativeLicenseJobs(){
     button.setAttribute('aria-label',button.title);button.setAttribute('aria-pressed',String(record?.id===licenseState.currentJob));button.dataset.jobId=record?String(record.id):'';
   }
 }
+function fitNativeLicense(){
+  const dialog=$('license-dialog');
+  if(!dialog.open||!window.innerWidth)return;
+  // Scale only the original bitmap and its controls. Keep the text card at
+  // screen size, outside the clipped five-row list.
+  const zoom=Math.min(1,(window.innerWidth-16)/783,(window.innerHeight-16)/469);
+  $('license-native').parentElement.style.zoom=String(zoom);
+  dialog.style.width=783*zoom+'px';dialog.style.height=469*zoom+'px';
+  const bounds=dialog.getBoundingClientRect();
+  if(bounds.right>window.innerWidth-8)dialog.style.left=Math.max(8,window.innerWidth-bounds.width-8)+'px';
+  if(bounds.bottom>window.innerHeight-8)dialog.style.top=Math.max(8,window.innerHeight-bounds.height-8)+'px';
+}
+function hideLicenseSkillInfo(){
+  licenseUiState.selectedSkill=null;
+  if(licenseNodes.skillInfo)licenseNodes.skillInfo.hidden=true;
+}
+function showLicenseSkillInfo(row,skill,jobId){
+  const info=licenseNodes.skillInfo;
+  if(!$('license-dialog').open||!row.isConnected||licenseUiState.picker?.hidden===false)return;
+  licenseUiState.selectedSkill=skill.id;
+  const title=document.createElement('strong'),description=document.createElement('div'),requirements=document.createElement('div');
+  title.textContent=skill.name.replace(/LV(\d+)$/i,' Lv.$1')+(skill.passive?' · 被動':'');
+  description.textContent=skill.description;
+  requirements.className='skill-requirements';requirements.textContent=professionPanelRequirements(skill,jobId);
+  info.replaceChildren(title,description);
+  if(!skill.passive){
+    const numbers=document.createElement('div'),values=['SP '+skill.spCost,'OCP '+skill.ocpCost];
+    const duration=typeof AgoBuffRules!=='undefined'?AgoBuffRules.get(skill)?.durationMs:null;
+    if(skill.hpCost>0)values.push('HP '+skill.hpCost);
+    if(duration>0)values.push('持續 '+duration/1000+' 秒');
+    if(skill.recoveryMs>0)values.push('本招冷卻 '+Number((skill.recoveryMs/1000).toFixed(3))+' 秒');
+    numbers.className='skill-numbers';numbers.textContent=values.join(' · ');info.append(numbers);
+  }
+  info.append(requirements);
+  if(!skill.passive){
+    const hint=document.createElement('small');hint.textContent='雙擊施放　拖曳或右鍵加入快捷列';info.append(hint);
+  }
+  const a=row.getBoundingClientRect(),w=window.innerWidth,h=window.innerHeight;
+  info.style.maxWidth=a.left>=300?a.left-18+'px':'';
+  info.hidden=false;
+  const b=info.getBoundingClientRect();
+  let x=a.left-b.width-10,y=a.top;
+  if(x<8){
+    x=a.right+10;
+    if(x+b.width>w-8){
+      x=(w-b.width)/2;
+      y=a.top>h-a.bottom?a.top-b.height-8:a.bottom+8;
+    }
+  }
+  info.style.left=Math.max(8,Math.min(x,w-b.width-8))+'px';
+  info.style.top=Math.max(8,Math.min(y,h-b.height-8))+'px';
+}
 function setupNativeLicenseSurface(){
   if(licenseUiState.ready)return;const dialog=$('license-dialog'),panel=$('license-native'),style=document.createElement('style');
   dialog.dataset.nativeNonmodal='true';dialog.setAttribute('aria-label','冒險執照');
   style.textContent='#license-dialog{position:fixed;left:max(8px,calc(50vw - 392px));top:75px;margin:0;padding:0;width:783px;max-width:none;height:469px;border:0;border-radius:0;background:transparent;overflow:visible;box-shadow:none;z-index:35}#license-dialog>*{display:none}#license-dialog>.license-scroll{display:block;background:transparent;border-radius:0;overflow:visible;max-width:none}#license-dialog::backdrop{background:transparent}.license-native{width:783px;height:469px}.license-native .license-job{background-color:transparent;border:0;border-radius:0;color:#fff7df;text-shadow:1px 1px #1c100a}.license-native .license-adjust,.license-native .license-confirm{background-color:transparent;border:0;border-radius:0;color:#2b1b10}.license-native .license-native-close{position:absolute;left:742px;top:13px;width:15px;height:15px;padding:0;border:0;border-radius:0;background-color:transparent;color:#f5e7c7;z-index:5}.license-native .license-skill-row{position:absolute;left:0;width:261px;height:36px;min-height:0;padding:0;border:0;box-sizing:border-box;color:#231b15;background:transparent}.license-native .native-license-skill-icon{position:absolute;left:1px;top:0;width:35px;height:35px;padding:0;border:0;border-radius:0;background:transparent}.native-license-skill-icon img{display:block;width:35px;height:35px;image-rendering:pixelated}.license-native .native-license-skill-name{position:absolute;left:102px;top:2px;width:153px;font:11px/13px "Microsoft JhengHei",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#1f160e}.license-native .native-license-skill-level{position:absolute;left:43px;top:20px;width:37px;font:10px/11px Arial,sans-serif;color:#f9e6bb;text-align:center}.license-native .native-license-skill-cost{position:absolute;left:102px;top:20px;width:153px;font:10px/11px Arial,sans-serif;color:#1f160e;white-space:nowrap}.license-native .native-license-row-control{position:absolute;padding:0;border:0;border-radius:0;background-color:transparent;color:#1f160e;min-width:0;line-height:10px}.license-native .native-license-row-control:disabled{opacity:.35}.license-native .license-native-skills{background:transparent!important;overflow:hidden!important}#native-license-job-picker{position:absolute;left:61px;top:63px;width:652px;height:279px;padding:30px 12px 12px;box-sizing:border-box;background:#1b160feb;border:1px solid #b69a66;z-index:12;color:#f2dfb4;box-shadow:0 2px 10px #000b}#native-license-job-picker[hidden]{display:none}.native-license-job-picker-title{position:absolute;left:12px;top:8px;font:12px "Microsoft JhengHei";margin:0}.native-license-job-grid{display:grid;grid-template-columns:repeat(8,77px);grid-auto-rows:73px;gap:3px}.native-license-job-grid button{width:77px;height:73px;margin:0;padding:0;border:0;background:transparent;image-rendering:pixelated}.native-license-job-grid button img{display:block;width:77px;height:73px;pointer-events:none}.native-license-job-grid button:focus-visible,.native-license-job-grid button:hover{outline:1px solid #fff3b8;outline-offset:-1px}.native-license-job-grid button[aria-pressed=true]{filter:brightness(1.25)}';
+  style.textContent+=`
+#license-dialog{max-height:none;top:clamp(8px,calc(100vh - 477px),75px)}
+#license-skills.license-native-skills .license-skill-row{min-height:0;padding:0;border:0;background:linear-gradient(90deg,#1b0e06ab,#1b0e06e0);text-shadow:0 1px 2px #000;user-select:none}
+#license-skills.license-native-skills .license-skill-row:is(:hover,:focus-within){background:#563515eb;box-shadow:inset 0 0 0 1px #ffdb85}
+#license-skills.license-native-skills button{padding:0}
+#license-skills.license-native-skills .native-license-skill-name{color:#fff3d6;font:bold 13px/16px "Microsoft JhengHei",sans-serif}
+#license-skills.license-native-skills .native-license-skill-level{left:37px;width:34px;color:#ffdc8a;font:12px/13px Arial,sans-serif}
+#license-skills.license-native-skills .native-license-skill-cost{color:#ffe0a9;font:12px/14px "Microsoft JhengHei",sans-serif}
+#license-dialog>.native-skill-info{position:fixed;z-index:11;pointer-events:none;width:min(344px,calc(100vw - 16px));padding:11px 13px;border:1px solid #e0b881;border-radius:5px;box-shadow:0 3px 12px #0008;background:#1b120df7;color:#fffbef;font:14px/1.55 "Microsoft JhengHei",sans-serif;white-space:pre-line;overflow-wrap:anywhere}
+#license-dialog>.native-skill-info:not([hidden]){display:block}
+.native-skill-info strong{display:block;font-size:16px;color:#ffdd92;border-bottom:1px solid #816341;margin-bottom:6px;padding-bottom:4px}
+.native-skill-info .skill-numbers{margin-top:5px;color:#a5eaea;font-size:13px}
+.native-skill-info .skill-requirements{color:#eac997;margin-top:4px;font-size:13px}
+.native-skill-info small{display:block;border-top:1px solid #816341;margin-top:5px;padding-top:4px;color:#d7caba}
+@media(max-height:480px),(max-width:440px){#license-dialog>.native-skill-info{font-size:13px;line-height:1.4;padding:7px 10px}}
+`;
+  const info=document.createElement('div');info.className='native-skill-info';info.id='license-skill-info';
+  info.setAttribute('role','tooltip');info.hidden=true;dialog.append(info);licenseNodes.skillInfo=info;
+  dialog.addEventListener('close',hideLicenseSkillInfo);
+  dialog.addEventListener('pointerdown',event=>{if(!event.target.closest('.license-skill-row'))hideLicenseSkillInfo()});
+  window.addEventListener('resize',()=>{hideLicenseSkillInfo();fitNativeLicense()});
   document.body.append(style);const close=document.createElement('button');close.className='license-native-close';close.type='button';close.textContent='×';close.setAttribute('aria-label','關閉冒險執照');close.addEventListener('click',()=>dialog.close());nativeLicenseSkin(close,'9018');panel.append(close);licenseNodes.nativeClose=close;
   for(const [key,nodes]of licenseNodes.attributes){nativeLicenseSkin(nodes.minus,'9051');nativeLicenseSkin(nodes.plus,'9052')}
   nativeLicenseSkin(licenseNodes.confirm,'9053');
@@ -801,11 +1092,12 @@ function setupNativeLicenseSurface(){
   const avatar=licensePlaced('button',{globalX:29,globalY:20,width:80,height:80},panel,'license-job');avatar.type='button';avatar.title='選擇本機試玩職業';avatar.setAttribute('aria-label',avatar.title);avatar.style.background='transparent';avatar.addEventListener('click',()=>openNativeJobPicker());licenseNodes.jobPickerTrigger=avatar;
   const list=$('license-skills');list.addEventListener('wheel',event=>{event.preventDefault();scrollNativeLicenseSkills(Math.sign(event.deltaY))},{passive:false});
   const background=panel.children[0];background.addEventListener('pointerdown',event=>{if(event.button!==0)return;const rect=dialog.getBoundingClientRect();licenseUiState.drag={x:event.clientX,y:event.clientY,left:rect.left,top:rect.top};event.preventDefault()});
-  window.addEventListener('pointermove',event=>{const drag=licenseUiState.drag;if(!drag)return;Object.assign(dialog.style,{left:Math.max(0,drag.left+event.clientX-drag.x)+'px',top:Math.max(0,drag.top+event.clientY-drag.y)+'px'})});window.addEventListener('pointerup',()=>{licenseUiState.drag=null});
+  window.addEventListener('pointermove',event=>{const drag=licenseUiState.drag;if(!drag)return;hideLicenseSkillInfo();Object.assign(dialog.style,{left:Math.max(0,Math.min(window.innerWidth-dialog.offsetWidth,drag.left+event.clientX-drag.x))+'px',top:Math.max(0,Math.min(window.innerHeight-dialog.offsetHeight,drag.top+event.clientY-drag.y))+'px'})});window.addEventListener('pointerup',()=>{licenseUiState.drag=null});
   licenseUiState.ready=true;
 }
 function openNativeJobPicker(selected=licenseState.currentJob){
   if(busy||crossOutBodyLocked())return false;if(!$('license-dialog').open&&!openCharacterLicense())return false;
+  hideLicenseSkillInfo();
   const panel=$('license-native');if(!licenseUiState.picker){
     const picker=document.createElement('div');picker.id='native-license-job-picker';const title=document.createElement('p');title.className='native-license-job-picker-title';title.textContent='職業選擇（本機試玩）';
     const close=document.createElement('button');close.className='license-native-close';Object.assign(close.style,{left:'auto',right:'9px',top:'7px'});close.textContent='×';close.setAttribute('aria-label','關閉職業選擇');close.addEventListener('click',()=>picker.hidden=true);nativeLicenseSkin(close,'9018');
@@ -832,7 +1124,14 @@ function openNativeLicenseSkills(jobId=licenseState.currentJob){
 function nativeLicenseGroups(jobId){return professionPanelGroups(jobId)}
 function changeNativeLicenseRank(groupId,delta){
   if(busy||crossOutBodyLocked())return false;const jobId=licenseUiState.skillJobId||licenseState.currentJob,group=nativeLicenseGroups(jobId).find(group=>group.id===Number(groupId));if(!group)return false;
-  const {levels,index}=professionPanelRank(group,jobId),next=index+delta;if(next<0||next>=levels.length)return false;professionPanelState.ranks.set(jobId+':'+group.id,next);renderNativeLicenseSkills();return true;
+  const {levels,index}=professionPanelRank(group,jobId),next=index+delta;if(next<0||next>=levels.length)return false;
+  professionPanelState.ranks.set(jobId+':'+group.id,next);renderNativeLicenseSkills();
+  const entry=licenseUiState.cards.find(item=>item.group.id===group.id);
+  if(entry&&$('license-dialog').open){
+    const button=delta>0?entry.more:entry.less;
+    (button.disabled?entry.button:button).focus({preventScroll:true});
+  }
+  return true;
 }
 function scrollNativeLicenseSkills(delta){const groups=nativeLicenseGroups(licenseUiState.skillJobId||licenseState.currentJob);licenseUiState.skillStart=Math.max(0,Math.min(Math.max(0,groups.length-5),licenseUiState.skillStart+delta));renderNativeLicenseSkills()}
 async function useNativeLicenseSkill(id){
@@ -847,15 +1146,30 @@ function renderNativeLicenseSkills(){
   licenseNodes.skillName.textContent=job?.name||'';licenseNodes.skillLevel.textContent=record?.level||1;licenseNodes.skillPoints.textContent=record?AgoCharacter.jobPoints(record):0;
   const tabs=nativeLicenseTabJobs();for(const [index,tab]of licenseNodes.tabs.entries()){const entry=tabs[index];tab.disabled=!entry;tab.title=entry?(professionJobDefinition(entry.id)?.name||''):'尚未登錄';tab.setAttribute('aria-pressed',String(entry?.id===jobId));tab.dataset.jobId=entry?String(entry.id):'';nativeLicenseSkin(tab,String(9094+index*2+(entry?.id===jobId?1:0)))}
   const groups=nativeLicenseGroups(jobId),start=Math.max(0,Math.min(licenseUiState.skillStart,Math.max(0,groups.length-5)));licenseUiState.skillStart=start;licenseUiState.cards=[];professionPanelState.cards=[];
-  const list=$('license-skills');list.replaceChildren();
+  const list=$('license-skills');hideLicenseSkillInfo();list.replaceChildren();
   groups.slice(start,start+5).forEach((group,index)=>{
     const {levels,index:rankIndex}=professionPanelRank(group,jobId),skill=levels[rankIndex];if(!skill)return;
     const row=document.createElement('div');row.className='license-skill-row';row.style.top=(index*41)+'px';row.dataset.skillId=String(skill.id);row.draggable=!skill.passive;
-    row.title=skill.name+'\n'+professionPanelRequirements(skill,jobId)+'\n'+skill.description+'\n雙擊施放；拖曳至快捷列，或右鍵放入快捷列。';
-    row.addEventListener('dragstart',event=>{if(skill.passive){event.preventDefault();return}event.dataTransfer?.setData('application/x-ago-skill',String(skill.id));event.dataTransfer?.setData('text/plain',String(skill.id));if(event.dataTransfer)event.dataTransfer.effectAllowed='copy'});
-    row.addEventListener('dblclick',()=>void useNativeLicenseSkill(skill.id));row.addEventListener('contextmenu',event=>{event.preventDefault();if(!skill.passive)assignSkillToHotbar(skill.id)});
-    const icon=document.createElement('button');icon.type='button';icon.className='native-license-skill-icon';icon.setAttribute('aria-label',skill.name+'，雙擊施放');
-    if(skill.icon?.image){const image=document.createElement('img');image.src=skill.icon.image;image.alt=skill.name;image.draggable=false;icon.append(image)}icon.addEventListener('click',()=>{licenseUiState.selectedSkill=skill.id});icon.addEventListener('dblclick',event=>{event.stopPropagation?.();void useNativeLicenseSkill(skill.id)});
+    const describe=()=>showLicenseSkillInfo(row,skill,jobId);
+    row.addEventListener('pointerenter',describe);row.addEventListener('focusin',describe);
+    row.addEventListener('pointerleave',()=>{if(!row.matches(':focus-within'))hideLicenseSkillInfo()});
+    row.addEventListener('focusout',event=>{if(!row.contains(event.relatedTarget))hideLicenseSkillInfo()});
+    row.addEventListener('dragstart',event=>{
+      if(skill.passive){event.preventDefault();return}
+      hideLicenseSkillInfo();
+      event.dataTransfer?.setData('application/x-ago-skill',String(skill.id));
+      event.dataTransfer?.setData('text/plain',String(skill.id));
+      if(event.dataTransfer)event.dataTransfer.effectAllowed='copy';
+    });
+    row.addEventListener('dblclick',event=>{if(!skill.passive&&!event.target.closest('.native-license-row-control'))void useNativeLicenseSkill(skill.id)});
+    row.addEventListener('contextmenu',event=>{event.preventDefault();if(!skill.passive)assignSkillToHotbar(skill.id)});
+    const icon=document.createElement('button');icon.type='button';icon.className='native-license-skill-icon';icon.setAttribute('aria-label',skill.name+(skill.passive?'，被動技能':'，雙擊施放，拖曳或右鍵加入快捷列'));
+    icon.setAttribute('aria-describedby','license-skill-info');
+    if(skill.icon?.image){const image=document.createElement('img');image.src=skill.icon.image;image.alt=skill.name;image.draggable=false;icon.append(image)}
+    row.addEventListener('click',event=>{
+      if(event.target.closest('.native-license-row-control'))return;
+      icon.focus({preventScroll:true});describe();
+    });
     const name=document.createElement('span');name.className='native-license-skill-name';name.textContent=group.name||skill.name.replace(/LV\d+$/i,'');const rank=document.createElement('span');rank.className='native-license-skill-level';rank.textContent='Lv.'+skill.rank;
     const costs=document.createElement('span');costs.className='native-license-skill-cost';costs.textContent=skill.passive?'被動技能':'SP '+skill.spCost+' · OCP '+skill.ocpCost;
     const minus=document.createElement('button'),plus=document.createElement('button');for(const [button,delta,id,x]of [[minus,-1,'9113',70],[plus,1,'9114',84]]){button.type='button';button.className='native-license-row-control';button.textContent=delta<0?'‹':'›';Object.assign(button.style,{left:x+'px',top:'20px',width:'10px',height:'11px'});button.setAttribute('aria-label',(delta<0?'降低':'提高')+name.textContent+'試用等級');nativeLicenseSkin(button,id);button.disabled=delta<0?rankIndex===0:rankIndex===levels.length-1;button.addEventListener('click',()=>changeNativeLicenseRank(group.id,delta))}
@@ -1056,7 +1370,7 @@ function motionMonsterAt(point){
   }).sort((a,b)=>Math.hypot(point.x-a.x,point.y-a.y)-Math.hypot(point.x-b.x,point.y-b.y))[0]||null;
 }
 function drawLiveMonster(monster){
-  ctx.save();if(impactVisualFlashing(monster))ctx.filter='brightness(2)';
+  ctx.save();const lift=skillScenes.lift(monster);if(lift)ctx.translate(0,-lift);if(impactVisualFlashing(monster))ctx.filter='brightness(2)';
   try{
   if(monster.practice&&drawPracticeEnemy(monster))return;
   if(monster.monsterId===189&&drawStrawReaction(monster))return;
@@ -1330,9 +1644,10 @@ function recordStrawContact(target,visualFacing=facing,context={}){
   const result=applyPracticeContact(target,context);if(result?.accepted===false)return false;
   if(typeof noteCombatContact==='function')noteCombatContact(target,result,context,beforeHP);
   AgoResources.hitOcp(characterResources);
+  AgoResources.restoreOcp(characterResources,skillStatus.sum('ocpPerHitBonus'));
   const count=(strawExercise.contacts.get(target.id)||0)+1;strawExercise.contacts.set(target.id,count);
   strawExercise.feedback.set(target.id,{time:0,count,detail:result?.label});updateStrawStatus();
-  beginImpactVisual(target,visualFacing);
+  if(!context.scene)beginImpactVisual(target,visualFacing);
   return true;
 }
 function releaseBasicProjectile(target,metadata={}){
@@ -1555,6 +1870,7 @@ function practiceEnemy(){return motionWorld?.mapId===map.id?motionWorld.monsters
 function isTestCombatTarget(target){return !!target&&(target.practice?target.hp>0:target.monsterId===189)}
 function practiceModel(target=practiceEnemy()){return target&&(motionData.bookMonsters?.[String(target.sequence)]||motionDefinition('monsters',target.sequence))}
 function clearPracticeEncounter(){
+  practiceState.incoming=null;practiceState.feedback=null;
   practiceState.targetId=null;practiceState.pose=null;practiceState.poseTime=0;practiceState.contactsReceived=0;practiceState.last=null;
 }
 function practiceSpawnPoint(){
@@ -1607,6 +1923,7 @@ function applyPracticeContact(target,context={}){
   // separate until that formula is known; ordinary hits use a labelled fan baseline.
   const result=context.skillId?null:practiceProbe('physical',target,'neutral'),damage=result?.display??0;
   target.hp=Math.max(0,target.hp-damage);practiceState.last={kind:context.skillId?'skill_hit_only':'basic_reference',damage,raw:result?.raw??null};
+  practiceState.incoming=null;
   practiceState.pose=target.hp<=0?'Dead':'Hurt';practiceState.poseTime=0;target.path=[];target.walking=false;target.speed=0;target.dead=target.hp<=0;
   return {accepted:true,damage,damageKnown:!context.skillId&&!!result,label:context.skillId?'技能HIT（倍率待接）':damage+' · 基準傷害'};
 }
@@ -1627,23 +1944,73 @@ function drawPracticeEnemy(target){
   ctx.save();ctx.translate(target.x,target.y);ctx.scale(flip?-(model.zoomX||1):model.zoomX||1,model.zoomY||1);
   ctx.drawImage(im,frame.sx,frame.sy,frame.width,frame.height,-asset.origin_x,-asset.origin_y,frame.width,frame.height);ctx.restore();
   text(target.name+' · Lv.'+target.definition.level,target.x,target.y-asset.origin_y*(model.zoomY||1)-13,'#ffe6a5');
+  if(target.stunSeconds>0)text('昏迷',target.x,target.y-asset.origin_y*(model.zoomY||1)-34,'#ffe690');
   const w=120;ctx.fillStyle='#121820';ctx.fillRect(target.x-w/2,target.y+10,w,8);ctx.fillStyle=target.dead?'#777':'#e87975';ctx.fillRect(target.x-w/2,target.y+10,w*target.hp/target.maxHp,8);
   return true;
 }
 function stepPracticeEnemy(dt){
   const target=practiceEnemy();if(!target)return;
+  if(target.stunSeconds>0)target.stunSeconds=Math.max(0,target.stunSeconds-dt);
+  if(practiceState.feedback)practiceState.feedback.left-=dt;
   if(practiceState.pose){
     practiceState.poseTime+=dt;const action=practiceEnemyAction();
+    const incoming=practiceState.incoming;
+    if(incoming&&practiceState.poseTime>=incoming.contact){
+      practiceState.incoming=null;
+      if(target.id===incoming.id&&practiceState.pose===incoming.pose&&!target.dead){
+        const result=practiceInReach(target)?skillStatus.receive(target,'physical'):null;
+        const message=({immune:'神行滑步 · 無敵',block:'格檔成功',counter:'逆流反擊',hit:'受到物理攻擊'})[result]||'未接觸';
+        practiceState.feedback={message,left:1.1};
+        skillDemoState.message='受擊測試 · '+message;
+        say('受擊測試 · '+message);
+      }
+    }
     if(practiceState.pose!=='Dead'&&(!action||practiceState.poseTime>=action.totalTicks/action.ticksPerSecond)){practiceState.pose=null;practiceState.poseTime=0}
   }
-  target.speed=!target.dead&&!practiceState.pose&&($('practice-roam')?.checked??practiceState.roam)?60:0;
+  target.speed=!target.dead&&!practiceState.pose&&!(target.stunSeconds>0)&&($('practice-roam')?.checked??practiceState.roam)?60:0;
   if(!target.speed){target.path=[];target.walking=false}
+}
+// Deliberately opt-in: the practice enemy only attacks once per test.
+// No player HP is deducted while the player's max HP is unknown.
+function practiceInReach(target){
+  return Math.max(Math.abs(target.x-actor.x),Math.abs(target.y-actor.y))<=map.cellSize*4&&AgoGrid.clearSegment(map,actor,target);
+}
+function canTestIncoming(){
+  return skillStatus.armed()||playerWeapon?.actionFamily==='W07';
+}
+function testPhysicalStrike(){
+  if(!inTestArena()||busy||crossOutBodyLocked()||practiceState.incoming||!canTestIncoming())return false;
+  if(!slideInProgress()&&(skillDemoState.active||playerIsSwinging())){say('請等目前動作結束再試。');return false}
+  let target=practiceEnemy();
+  if(!target){
+    if(slideInProgress()){say('請先放入練習魔物再測試滑步。');return false}
+    const point=[3,-3,2,-2,1,-1].map(n=>({x:actor.x+n*map.cellSize,y:actor.y}))
+      .find(p=>AgoGrid.clearSegment(map,actor,p));
+    if(!point){say('請到較空曠的地方測試。');return false}
+    if(!spawnPracticeEnemy('21'))return false;
+    target=practiceEnemy();Object.assign(target,point,{home:{...point},sourceTagPoint:{...point}});
+  }
+  if(target.dead){say('練習魔物已倒下，請先在圖鑑重置魔物。');return false}
+  if(!practiceInReach(target)){say('請靠近 '+target.name+' 到四格內，並避開障礙。');return false}
+  return showPracticePose('attack');
 }
 function showPracticePose(kind){
   const target=practiceEnemy(),model=practiceModel();if(!target||!model)return false;
-  cancelStrawAttack();cancelPlayerAction();target.path=[];target.speed=0;target.walking=false;
+  if(kind==='attack'&&target.stunSeconds>0){say('魔物昏迷中，暫時無法攻擊。');return false}
   const attacks=Object.keys(model.actions).filter(k=>/^at\d+$/i.test(k));
+  if(kind==='attack'&&!attacks.length){say('這隻魔物沒有可用的攻擊動作。');return false}
+  const testingSlide=kind==='attack'&&(slideInProgress()||professionCastState.nextSlide||professionCastSkill(professionCastState.preparedId)?.groupId===84);
+  if(!testingSlide){cancelStrawAttack();cancelPlayerAction()}
+  target.path=[];target.speed=0;target.walking=false;
   practiceState.pose=kind==='attack'?attacks[practiceState.attackIndex++%attacks.length]:kind;
+  practiceState.incoming=null;
+  if(kind==='attack'&&canTestIncoming()&&!target.dead){
+    const pose=practiceState.pose,a=model.actions[pose];
+    target.hasMoved=true;target.facing=actor.x<target.x?-1:1;
+    // No per-monster hit frames in this pack. Test the midpoint explicitly.
+    practiceState.incoming={id:target.id,pose,contact:a.totalTicks/a.ticksPerSecond/2};
+    skillStatus.refresh();
+  }
   practiceState.poseTime=0;return true;
 }
 function refreshPracticePanel(){
@@ -1694,7 +2061,7 @@ function setupMonsterPractice(){
 // Cross Out strikes quickly, then holds its final body frame and locks actions
 // until its single fire field disappears. The field owns the five HIT checks.
 const committedSkillFields=[];
-function crossOutBodyLocked(){return skillDemoState.active?.skill.id===10471&&skillDemoState.active.committed===true}
+function crossOutBodyLocked(){return skillDemoState.active?.committed===true}
 function clearCommittedSkillFields(){committedSkillFields.length=0;if(skillDemoState.active)skillDemoState.active.committed=false}
 function fieldContains(field,target){const dx=(target.x-field.x)*field.facing,dy=Math.abs(target.y-field.y);return dx>=0&&dx<=9*map.cellSize&&dy<=2*map.cellSize&&AgoGrid.clearSegment(map,field,target)}
 function commitCrossOut(active){
@@ -1749,10 +2116,12 @@ function demoSkillTarget(){return skillDemoState.active&&motionWorld?.mapId===ma
 function demoSkillInReach(target){return AgoAttackGeometry.contains(map,actor,target,demoSkillRule())&&AgoGrid.clearSegment(map,actor,target)}
 function cancelDemoSkill(){
   if(crossOutBodyLocked())return false;
+  skillScenes.cancel();
   if(typeof cancelProfessionPreparation==='function')cancelProfessionPreparation();
   const active=skillDemoState.active;skillDemoState.armed=false;skillDemoState.active=null;
   skillDemoState.armEpoch++;cancelCombatActionVisuals('skill');
   if(active){
+    skillDemoState.recovery=0;
     playerActionState.epoch++;playerActionState.key=null;playerActionState.nativeAction=null;playerActionState.time=0;playerActionState.queue=[];
     strawExercise.targetId=null;strawExercise.mapId=null;strawExercise.phase='idle';
     if(active.phase==='approach'){path=[];walkGoal=null;walking=false}
@@ -1775,7 +2144,9 @@ function beginDemoSkillCast(active,target){
   }
   characterResources.sp.current-=demoSkill.spCost;AgoResources.spendOcp(characterResources,demoSkill.ocpCost);
   active.phase=demoSkill.prepareMs?'preparing':'casting';active.elapsed=0;active.facing=target.x<actor.x?-1:target.x>actor.x?1:facing;facing=active.facing;
-  skillDemoState.recovery=(demoSkill.prepareMs+demoSkill.durationMs+demoSkill.recoveryMs)/1000;
+  const duration=demoSkill.prepareMs+demoSkill.durationMs;
+  skillDemoState.recovery=duration/1000;
+  skillStatus.begin(professionCastSkill(demoSkill.sourceSkillId||demoSkill.id),duration);
   path=[];walkGoal=null;walking=false;
   if(demoSkill.id===10471)commitCrossOut(active);
   setDemoBodyAction(active,active.phase==='preparing');
@@ -1801,11 +2172,15 @@ function releaseDemoSkillHit(active,target){
     beginSkillImpactEffects(skill.impactEffects,mob,active.facing);
   }
 }
-function stepDemoSkill(dt){
+function stepDemoSkill(dt,elapsedSeconds=dt){
+  skillStatus.step(elapsedSeconds);
+  skillScenes.step(dt);
   stepCommittedSkillFields(dt);
   if(typeof stepProfessionReleased==='function')stepProfessionReleased(dt);
   skillDemoState.recovery=Math.max(0,skillDemoState.recovery-dt);
-  const active=skillDemoState.active;if(!active)return;
+  if(skillDemoState.recovery<1e-7)skillDemoState.recovery=0;
+  const active=skillDemoState.active;if(!active){flushNextSlide();return}
+  if(active.scene)return;
   if(active.professionSkill){stepProfessionCast(active,dt);return}
   const skill=active.skill,target=demoSkillTarget();
   if(busy||active.mapId!==map.id||!explorerFlag('spawn')||(!target&&!active.committed)||playerWeapon?.actionFamily!==skill.family){
@@ -1972,6 +2347,7 @@ function updateStrawStatus(){
 }
 async function loadPlayerWeapon(id){
   const item=weaponItem(id),selected=item?assemblePlayerWeapon(item):null;
+  if(equipment.offhand&&!validPreviewShield(arenaItem(equipment.offhand),item))equipment.offhand=0;
   if(selected===playerWeapon&&selected!==null&&playerWeaponImage)return;
   const epoch=++weaponLoadEpoch;playerWeapon=null;playerWeaponImage=null;cancelStrawAttack();cancelPlayerAction();
   if(!selected){const idle=playerBaseDefinition().actions.find(a=>a.action===primaryUnarmedFamily().toLowerCase()+'fight');
@@ -2047,6 +2423,7 @@ function nextStrawSwing(){
   if(!target||!strawWithinReach(target)){strawExercise.elapsed=0;if(target)setStrawApproach(target);else cancelStrawAttack();return false}
   const choices=playerWeapon.actions.filter(a=>a.basicAttack);
   if(!choices.length){cancelStrawAttack();return false}
+  skillStatus.breakOn('breakOnAction');
   strawExercise.action=choices[strawExercise.swing++%choices.length];
   strawExercise.contact=false;strawExercise.contactIndex=0;strawExercise.phase='swing';strawExercise.cooldown=0;
   strawExercise.visualToken=beginCombatAction(strawExercise.action,'straw');return true;
@@ -2605,6 +2982,11 @@ function setupMonsterBook(){
 // Local profession preview controller. Native job/weapon restrictions are kept
 // separate from unrecovered account progression and server skill effects.
 const professionControllerData=ROUTE_DATA.professionSkills||{};
+// Party morale includes the caster in the solo preview, even when the
+// optional timeline pack is absent or has not registered yet.
+for(const row of Object.values(professionControllerData.skills||{})){
+  if(row.groupId===18&&row.targetMode==='PARTY')row.targetMode='SELF';
+}
 const professionControllerState={changing:false,message:'',weaponCache:new Map()};
 function professionJobDefinition(id){
   const rows=professionControllerData.jobs||[];
@@ -2630,13 +3012,19 @@ function professionControllerNotice(message){
   return false;
 }
 function professionLastControllerMessage(){return professionControllerState.message}
-function professionAllowedJobs(skill){
-  // A decoded allowedJobIds list is authoritative, even when it is empty.
-  if(Array.isArray(skill.allowedJobIds))return skill.allowedJobIds.map(Number);
-  if(Array.isArray(skill.usableJobs)&&skill.usableJobs.length)return skill.usableJobs.map(Number);
-  if(Array.isArray(skill.jobIds))return skill.jobIds.map(Number);
-  return (skill.learnJobs||[]).map(row=>Number(row.jobId));
+function professionSkillUsage(skill){
+  // usableJobs is MAGIC.XML 可用職業限制. The exporter fills allowedJobIds
+  // from learning jobs when this field is empty. Do not use that fallback
+  // as a cast restriction. Older rows without usableJobs keep their allow-list.
+  const sources=(skill.jobIds??skill.learnJobs?.map(row=>row.jobId)??[]).map(Number);
+  const restrictions=Array.isArray(skill.usableJobs)?skill.usableJobs:skill.allowedJobIds??sources;
+  const shared=Array.isArray(skill.usableJobs)&&!restrictions.length&&sources.length>0;
+  const records=licenseState.jobs.filter(job=>sources.includes(Number(job.id)));
+  const learnedRank=Math.max(0,...records.map(job=>Number(job.learned?.[skill.groupId]||0)));
+  return {sources,shared,restrictedTo:restrictions.map(Number),registered:records.length>0,
+    learnedRank,learned:learnedRank>=Number(skill.rank||1)};
 }
+function professionJobNames(ids){return ids.map(id=>professionJobDefinition(id)?.name||String(id)).join('／')}
 function professionHeldItem(){
   const id=typeof equipment!=='undefined'?Number(equipment.mainhand):0;if(!id)return null;
   return (typeof registeredItems!=='undefined'?registeredItems.get(id):null)||
@@ -2661,12 +3049,21 @@ function professionSkillAccess(input,options={}){
   if(!skill)return deny('原資料沒有這個技能等級');
   if(professionControllerLocked())return deny(typeof crossOutBodyLocked==='function'&&crossOutBodyLocked()?'大十字斬切尚未結束，無法切換或施放':'角色正在切換或載入中');
   if(skill.passive||skill.execution?.kind==='passive')return deny('被動技能尚未套用能力效果，不能主動施放');
-  const job=professionCurrentJob();if(!job||!professionAllowedJobs(skill).includes(Number(job.id)))return deny('目前職業無法施放這個技能');
+  const job=professionCurrentJob(),usage=professionSkillUsage(skill);
+  if(!job)return deny('找不到目前職業');
+  if(!usage.shared&&!usage.restrictedTo.includes(Number(job.id)))
+    return deny(usage.restrictedTo.length?'職業限定 '+professionJobNames(usage.restrictedTo):'目前職業無法施放這個技能');
+  // The local demo lets registered jobs try skills without spending points.
+  // A stale shortcut alone cannot unlock another skill tree or learned rank.
+  if(usage.shared&&!usage.registered)return deny('請先登錄可學習此技能的職業 '+professionJobNames(usage.sources));
+  if(usage.shared&&!usage.sources.includes(Number(job.id))&&usage.learnedRank>0&&!usage.learned)
+    return deny('目前已學至 Lv.'+usage.learnedRank+'，請選擇已學等級跨職施放');
   if(!skill.execution?.supported)return deny('此技能的原生動作／效果尚未接入，暫不能施放');
   if(!['attack','heal','buff','movement','special'].includes(skill.execution.kind))return deny('此技能的效果類型尚未解析');
   if(!['SELF','ENTITY','GROUND'].includes(targetMode))return deny(targetMode==='PARTY'?'隊伍目標尚未建立':targetMode==='OWNER'?'寵物與主人目標尚未建立':'此技能的施放目標尚未解析');
   const restriction=professionWeaponRestriction(skill);
-  if(restriction.unknown.length)return deny(restriction.unknown.includes('盾')?'需要副手盾；副手裝備尚未接入':'尚未接入武器限制：'+restriction.unknown.join('／'));
+  if(restriction.unknown.includes('盾')&&!validPreviewShield(arenaItem(equipment.offhand)))return deny('需要裝備副手盾。');
+  if(restriction.unknown.some(k=>k!=='盾'))return deny('尚未接入武器限制：'+restriction.unknown.join('／'));
   const item=professionHeldItem();
   if(item&&!professionItemAllowed(item,job.id))return deny('目前職業無法裝備手上的武器，請更換或卸下');
   if(restriction.families.length&&!restriction.families.includes(professionItemFamily(item))){
@@ -2676,7 +3073,7 @@ function professionSkillAccess(input,options={}){
   if(typeof professionExecutionSupport==='function'){
     const support=professionExecutionSupport(skill,options);if(support===false||support?.ok===false)return deny(support?.reason||'這個技能的效果尚未接入');
   }
-  const kind=skill.execution.kind,note=kind==='buff'||kind==='special'?'可預覽原始施放特效；伺服器狀態效果尚未套用':
+  const kind=skill.execution.kind,note=kind==='buff'||kind==='special'?'施放後可在角色狀態查看持續效果，部分數值尚待驗證':
     kind==='heal'?'治療基值可預覽，完整能力修正仍待核對':kind==='attack'?'依原始時序展示動作與HIT；正式傷害公式仍待核對':'';
   return {ok:true,canPrepare:true,targetMode,reason:'',note};
 }
@@ -2793,14 +3190,356 @@ async function equipProfessionWeapon(family){
   finally{professionControllerState.changing=false;refreshProfessionState()}
 }
 
+// Optional offline timelines exported by TUF_Effect_Lab. Map positions are
+// absolute, in native pixels. The renderer never stores screen coordinates.
+// Simulation time comes exclusively from stepDemoSkill, even for delayed hits.
+const skillScenes=(()=>{
+  const entries=new Map(),runs=[],sounds=[],tracks=new Map();
+  let pack,loading,held=null,audible=false;
+  const layerPath='player_assets/skill-scenes/';
+  const coords=p=>({x:p.x,y:p.y});
+  const distance=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y));
+  const valid=m=>!!m&&!m.dead&&isTestCombatTarget(m)&&motionWorld?.monsters.includes(m);
+  const enemies=()=>explorerFlag('spawn')?(motionWorld?.monsters||[]).filter(valid):[];
+  function register(){
+    if(pack)return true;
+    const next=window.agoScenePack;
+    if(!next?.data||!next.sceneLayer)return false;
+    pack=next;
+    for(const s of pack.data.skills)for(const lv of s.levels){
+      const row=professionCastSkill(lv.id);
+      if(!row||row.groupId!==s.group)continue;
+      entries.set(row.id,{s,lv});
+      // Adapt only local targeting. Keep XML source and equipment gates intact.
+      const targetMode=s.group===38?'ENTITY':row.targetMode;
+      const kind=s.group===70?'buff':row.execution.kind;
+      ROUTE_DATA.professionSkills.skills[row.id]={...row,targetMode,execution:{...row.execution,kind,supported:true}};
+    }
+    const host=$('skill-hotbar');
+    if(host&&typeof Audio!=='undefined'){
+      const b=skillHotbarButton('技能音效 關',()=>{
+        audible=!audible;b.textContent='技能音效 '+(audible?'開':'關');
+        b.setAttribute('aria-pressed',String(audible));if(!audible)quiet();
+        canvas.focus({preventScroll:true});
+      });
+      b.id='skill-sound';b.setAttribute('aria-pressed','false');
+      b.style.cssText='position:absolute;right:0;bottom:57px;padding:2px 8px;font-size:12px;background:#142129dc;color:#ffe8b7;';
+      host.append(b);
+    }
+    refreshSkillHotbar();
+    return true;
+  }
+  function load(){
+    if(register())return Promise.resolve(true);
+    // A classic script also works on file://. Older packs retain their native fallback.
+    if(!document.baseURI)return Promise.resolve(false);
+    return loading??=new Promise(resolve=>{
+      const script=document.createElement('script');
+      script.src=new URL(layerPath+'scenes.js',document.baseURI).href;
+      script.onload=()=>{script.remove();resolve(register())};
+      script.onerror=()=>{script.remove();resolve(false)};
+      document.head.append(script);
+    });
+  }
+  function quiet(){for(const a of sounds)a.pause();sounds.length=0}
+  function play(cue){
+    const url=pack.data.sounds[cue.name];if(!audible||!url||typeof Audio==='undefined')return;
+    let a=sounds.find(item=>item.paused&&item.dataset.cue===cue.name);
+    if(!a){
+      if(sounds.length>=10){const i=sounds.findIndex(item=>item.paused);if(i<0)return;sounds.splice(i,1)}
+      a=new Audio(url);a.dataset.cue=cue.name;sounds.push(a);
+    }
+    a.currentTime=0;a.volume=cue.volume;a.play().catch(()=>{});
+  }
+  function prepareTrack(key){
+    if(!key)return;
+    const t=pack.data.tracks[key];if(!t||tracks.has(key))return;
+    tracks.set(key,t);
+    for(const sh of t.sheets){
+      if(sh.role==='body'||sh.role==='weapon')continue;
+      // Lifetime is bounded by the current map. Do not load the other jobs' sheets.
+      sh.ready=image(sh.image).then(im=>{sh.pic=im},()=>{sh.pic=null});
+    }
+  }
+  // A Fight key is the resting stance of the weapon in hand. Named attack
+  // actions can cross weapon families, so never rewrite their prefix.
+  function modelAction(track){
+    let native=track.nativeAction?.toLowerCase();
+    if(playerWeapon&&/^w\d+fight$/.test(native))native=playerWeapon.actionFamily.toLowerCase()+'fight';
+    return playerBaseDefinition()?.actions.find(a=>a.nativeAction.toLowerCase()===native);
+  }
+  function preparePose(key){
+    const t=pack.data.tracks[key];
+    if(!t)return [];
+    const source=modelAction(t);
+    if(!source){prepareTrack(key);return t.sheets.map(sh=>sh.ready)}
+    if(t.sheets.some(sh=>sh.role==='offhand'))prepareTrack(key);
+    const weapon=playerWeapon?.layerModel?.actions[source.nativeAction.toLowerCase()];
+    return [requestPlayerPose(source.image||playerBaseDefinition().image),requestHeldWeaponAsset(weapon?.asset),...t.sheets.map(sh=>sh.ready)];
+  }
+  async function prepare(skill){
+    const {s,lv}=entries.get(skill.id),point={x:0,y:0};
+    const p=pack.compose(s,lv,{self:point,place:{x:96,y:0},enemy:{x:96,y:0}},pack.data.tracks);
+    const tasks=[...new Set([s.pose,s.preparePose,lv.prepare?'prepare':null,lv.form,...(s.poses||[])])].filter(Boolean).flatMap(preparePose);
+    for(const id of new Set(Object.values(p.channels).flat())){
+      const key='fx'+id;prepareTrack(key);
+      for(const sh of tracks.get(key)?.sheets||[])tasks.push(sh.ready);
+    }
+    await Promise.all(tasks);
+  }
+  function clear(){
+    held=null;runs.length=0;quiet();
+    for(const t of tracks.values())for(const sh of t.sheets){delete sh.pic;delete sh.ready}
+    tracks.clear();pack?.paletteSheets.clear();
+  }
+  function cancel(){
+    held=null;
+    const r=skillDemoState.active?.scene;
+    if(!r)return;
+    // Discard unlaunched actions. Keep the in-flight arrows and their own impact events.
+    const p=r.plan,n=p.flight?p.times.filter(t=>t-p.flight<=r.time).length:0;
+    if(n){
+      const cutoff=p.times[n-1];
+      p.times=p.times.slice(0,n);
+      p.layers=p.layers.filter(e=>e.anchor==='enemy'?e.start<=cutoff||n===p.count:e.route&&e.start<=r.time);
+      r.cues=r.cues.filter(c=>c.at<=cutoff);
+      r.cancelled=true;
+    }else if(r.time>=p.release&&!p.motion&&r.s.target==='地面'){
+      p.layers=p.layers.filter(e=>e.anchor!=='self');r.cancelled=true;
+    }else if(runs.includes(r))runs.splice(runs.indexOf(r),1);
+  }
+  // Normalize the horizontal facing once. Y remains map-down through every transform.
+  function start(active){
+    const {s,lv}=entries.get(active.skill.id),origin=coords(actor);
+    let target=professionCastTarget(active);
+    const friendly=['heal','ally','party'].includes(s.role);
+    // Approaching can move the caster past the original click position.
+    const aim=active.skill.targetMode==='GROUND'?active.point:active.skill.targetMode==='ENTITY'&&!friendly?target:null;
+    const dir=aim&&aim.x!==origin.x?Math.sign(aim.x-origin.x):active.facing;
+    active.facing=dir;
+    const local=v=>({x:(v.x-origin.x)*dir,y:v.y-origin.y});
+    const place=s.group===27?{x:128,y:0}:local(active.point);
+    if(friendly)target=actor;
+    else if(active.skill.targetMode!=='ENTITY'){
+      const nearby=enemies().filter(m=>s.target==='地面'||(m.x-origin.x)*dir>=0);
+      const at=s.target==='地面'?active.point:origin;
+      target=nearby.sort((a,b)=>distance(a,at)-distance(b,at))[0]||null;
+    }
+    const enemy=target?local(target):{...place};
+    enemy.movable=!!target?.practice&&!target.definition?.nativeBossHpBar&&target.movable!==false;
+    const world={self:{x:0,y:0},enemy,place};
+    // Area effects are fixed at their cast point. Build the impact layers even
+    // for empty ground, then select actual occupants separately on each tick.
+    const area=s.target==='地面'&&!['move','dash','heal'].includes(s.role);
+    const sample=area?{...world,enemy:place}:active.skill.targetMode==='SELF'&&!friendly&&s.group!==28?{...world,enemy:{x:0,y:0}}:world;
+    const plan=pack.compose(s,lv,sample,pack.data.tracks);
+    if(s.effect===232){
+      const sword=playerWeapon?.layerModel?.actions.w03at00012;
+      const tip=pack.data.tips?.[sword?.asset];
+      if(tip)for(const e of plan.layers)if(e.anchor==='self')[e.x,e.y]=tip;
+    }
+    const r={active,s,lv,world,origin,dir,plan,time:0,area,target,friendly,targets:[],impacts:[],
+      index:0,cueIndex:0,cues:pack.cues(s,plan),place:{x:origin.x+dir*place.x,y:origin.y+place.y}};
+    for(const e of plan.layers)prepareTrack('fx'+e.id);
+    active.scene=r;active.origin=origin;active.phase=plan.cast?'preparing':'casting';
+    active.committed=s.group===27;active.elapsed=0;
+    active.bodyMs=plan.poseEnd-plan.cast;active.endMs=plan.end;
+    r.lockEnd=Math.max(plan.poseEnd,plan.motion?.end||0);
+    if(plan.form)r.lockEnd=plan.end;
+    runs.push(r);held=null;
+    skillDemoState.recovery=r.lockEnd/1000;
+    // Local timing for 神行滑步: its 300 ms recovery overlaps travel, never
+    // the wind-up. The body is still occupied until the actual landing.
+    skillStatus.begin(active.skill,s.group===84?plan.motion.start:r.lockEnd);
+    if(AgoBuffRules.get(active.skill)){
+      r.buffAt=plan.buffStart??plan.release;
+      if(r.buffAt===0){skillStatus.activate(active.skill);r.buffAt=null}
+    }
+    path=[];walkGoal=null;keys.clear();walking=false;facing=dir;
+    professionCastState.last={skillId:active.skill.id,name:s.name,kind:active.skill.execution.kind,started:true};
+    professionCastNotice(s.name+' Lv.'+lv.rank+' · SP −'+active.skill.spCost+'／OCP −'+active.skill.ocpCost+
+      (s.role==='party'?' · 單人預覽，僅自身受益':s.missingSounds?.length?' · 原包缺少部分槍聲':''));
+    return true;
+  }
+  // Only a confirmed incoming event may start a reaction. It is independent
+  // of player casts, so another action never inherits its time or target.
+  function respond(status,source){
+    const entry=entries.get(status.skill.id);
+    if(!entry||!valid(source))return;
+    const {s,lv}=entry,dir=source.x<actor.x?-1:1,origin=coords(actor);
+    const enemy={x:(source.x-origin.x)*dir,y:source.y-origin.y};
+    const world={self:{x:0,y:0},place:enemy,enemy};
+    const plan=pack.compose(s,lv,world,pack.data.tracks);
+    for(const e of plan.layers)prepareTrack('fx'+e.id);
+    // Skip the lab's simulated lead-in. In Starter the monster already swung.
+    const active={mapId:map.id,skill:status.skill};
+    runs.push({active,s,lv,world,origin,dir,plan,time:plan.trigger,target:source,
+      reaction:status.rule,finished:true,lockEnd:0,targets:[],impacts:[],index:0,
+      cueIndex:0,cues:pack.cues(s,plan),place:coords(source)});
+  }
+  function canHit(r,m){
+    const {s,lv,origin,dir,place,plan}=r;
+    if(!valid(m))return false;
+    if(r.reaction)return m===r.target&&distance(m,origin)<=r.reaction.counterRange*map.cellSize&&AgoGrid.clearSegment(map,origin,m);
+    if(r.active.skill.targetMode==='ENTITY')return m===r.target;
+    if(s.role==='dash')return m===r.target&&plan.inside&&AgoGrid.clearSegment(map,actor,m);
+    const size=map.cellSize,dx=(m.x-origin.x)*dir,dy=Math.abs(m.y-origin.y);
+    if(!AgoGrid.clearSegment(map,r.area?place:origin,m))return false;
+    if(s.group===27)return fieldContains({x:origin.x,y:origin.y,facing:dir},m);
+    if(r.area)return distance(m,place)<=(lv.summon?.range??lv.area??0)*size;
+    if(s.group===23)return Math.abs(dx)<=3*size&&dy<=2*size;
+    if(s.group===73||s.effect===86)return distance(m,origin)<=lv.area*size;
+    return dx>=0&&dx<=(lv.range??lv.area??2)*size&&dy<=Math.floor((lv.area??1)/2)*size;
+  }
+  function advanceMovement(r){
+    const {plan,time,origin,dir,s,world}=r;
+    if(!plan.motion||r.cancelled||r.finished)return;
+    const a=pack.actor(s,plan,world,time,pack.data.tracks);
+    const next={x:origin.x+dir*a.x,y:origin.y+a.y};
+    if(plan.motion.mode==='warp')next.y=time>=plan.motion.end/2?r.place.y:origin.y;
+    if(AgoGrid.clearSegment(map,actor,next)){Object.assign(actor,next);hasMoved=true}
+    const push=pack.pushed(plan,time),mob=r.target;
+    if(push&&!r.blocked&&valid(mob)&&world.enemy.movable&&plan.inside){
+      const to={x:origin.x+dir*push.x,y:origin.y+push.y};
+      if(!AgoGrid.clearSegment(map,mob,to)){r.blocked=true;return}
+      mob.path=[];mob.walking=false;Object.assign(mob,to);
+    }
+  }
+  function step(dt){
+    for(let i=runs.length-1;i>=0;i--){
+      const r=runs[i],{active,s,plan}=r;
+      if(active.mapId!==map.id){runs.splice(i,1);continue}
+      if(!r.finished&&!r.cancelled){
+        if(active!==skillDemoState.active){runs.splice(i,1);continue}
+        if(active.jobId!==licenseState.currentJob||active.itemId!==equipment.mainhand){cancelDemoSkill();continue}
+        if(active.skill.targetMode==='ENTITY'&&!r.friendly&&!valid(r.target)&&r.time<plan.release){cancelDemoSkill();continue}
+        active.elapsed+=dt;
+      }
+      r.time+=dt*1000;
+      if(!r.cancelled&&r.buffAt!=null&&r.time>=r.buffAt){
+        skillStatus.activate(active.skill,r.time-r.buffAt);r.buffAt=null;
+      }
+      if(active.phase==='preparing'&&r.time>=plan.cast)active.phase='casting';
+      advanceMovement(r);
+      while(r.index<plan.times.length&&plan.times[r.index]<=r.time+1e-6){
+        const at=plan.times[r.index++];
+        r.targets=enemies().filter(m=>canHit(r,m));
+        for(const m of r.targets){
+          recordStrawContact(m,r.dir,{skillId:r.reaction?.linkedId??active.skill.id,scene:true});
+          if(r.reaction?.stunMs&&m.practice&&!m.definition.nativeBossHpBar)m.stunSeconds=r.reaction.stunMs/1000;
+        }
+        r.impacts.push({at,targets:r.targets});
+      }
+      if(!r.healed&&plan.healTimes?.length&&r.time>=plan.healTimes[0]){
+        r.healed=true;
+        if(s.target!=='地面'||distance(actor,r.place)<=r.lv.area*map.cellSize){
+          r.healAt=r.time;AgoResources.healingOcp(characterResources);
+        }
+      }
+      while(r.cueIndex<r.cues.length&&r.cues[r.cueIndex].at<=r.time)play(r.cues[r.cueIndex++]);
+      if(!r.finished&&!r.cancelled&&r.time>=r.lockEnd){
+        r.finished=true;active.committed=false;skillDemoState.active=null;skillDemoState.armed=false;
+        strawExercise.phase='idle';cancelPlayerAction({natural:true});
+        if(plan.holdPose)held=r;
+      }
+      if(r.time>=plan.end&&r.time>=r.lockEnd)runs.splice(i,1);
+    }
+  }
+  function drawSheet(c,tr,i,n,x,y,scale,flip,flash,tint,blend=tr.blend,mask=false){
+    const sh=tr.sheets[i],f=sh?.frames[n],im=sh?.pic;
+    if(!im||!f)return;
+    const source=tint||mask?pack.tintSheet(im,sh.image,tint,mask):im;
+    c.save();c.translate(x,y);c.scale(flip*scale,scale);c.globalCompositeOperation=blend||'source-over';
+    c.drawImage(source,f.sx,f.sy,f.width,f.height,-sh.pivot[0],-sh.pivot[1],f.width,f.height);c.restore();
+  }
+  function drawBody(){
+    const r=skillDemoState.active?.scene||held||(!walking&&!playerIsSwinging()&&!playerActionState.key&&
+      runs.findLast(v=>v.reaction&&v.time<v.plan.poseEnd&&playerWeapon?.actionFamily==='W03'));
+    if(!r)return false;
+    const {s,plan,time,world,dir}=r;
+    const pose=s.role?pack.actor(s,plan,world,time,pack.data.tracks):time<plan.cast?
+      {key:'prepare',progress:time/plan.cast}:{key:s.pose,progress:Math.min(1,(time-plan.cast)/Math.max(1,plan.bodyDuration))};
+    const track=pack.data.tracks[pose.key];if(!track)return false;
+    const a=modelAction(track);
+    const im=a&&playerPoseImages.get(a.image||playerBaseDefinition().image);
+    if(!im&&!track.sheets.some(sh=>sh.pic))return false;
+    const progress=Math.min(.999999,Math.max(0,pose.progress));
+    ctx.save();ctx.translate(actor.x,actor.y);
+    ctx.scale(-dir*(pose.scale??1),pose.scale??1);ctx.globalAlpha=pose.alpha??1;
+    if(im){
+      const [w,h]=a.canvas||playerBaseDefinition().canvas,[px,py]=a.pivot||playerBaseDefinition().pivot;
+      const frame=originalActionFrame(a,progress,false,a.totalTicks);
+      ctx.drawImage(im,frame*w,a.row*h,w,h,-px,-py,w,h);
+      for(let j=0;j<track.sheets.length;j++)if(track.sheets[j].role==='offhand'&&equipment.offhand)
+        drawSheet(ctx,track,j,track.sequence[pack.visibleFrame(track,progress)].frame,0,0,1,1);
+      const layer=playerWeapon?.layerModel?.actions[a.nativeAction.toLowerCase()];
+      if(layer)drawHeldWeapon(heldWeaponPose(a,progress*layer.totalTicks/playerActionTickRate(a),false));
+    }else{
+      const n=track.sequence[pack.visibleFrame(track,progress)].frame;
+      for(let j=0;j<track.sheets.length;j++)drawSheet(ctx,track,j,n,0,0,1,1);
+    }
+    ctx.restore();return true;
+  }
+  function lift(m){
+    for(const r of runs)if(r.s.effect===92&&r.targets.includes(m))return pack.reaction(r.plan,92,r.time).lift;
+    return 0;
+  }
+  function draw(back){
+    if(!combatVisualState.enabled)return;
+    for(const r of runs){
+      const {s,plan,time,origin,dir,place}=r;
+      const target=r.friendly?actor:valid(r.target)?r.target:place;
+      for(const e of plan.layers){
+        if((e.depth<0)!==back||time<e.start||time>=e.end)continue;
+        const tr=tracks.get('fx'+e.id);
+        const paint=point=>pack.sceneLayer(ctx,e,tr,time,point,origin,target,dir,1,s.effect,true,drawSheet);
+        if(e.anchor==='self'){
+          if(!r.cancelled)paint(e.originPoint||(r.finished&&!r.friendly&&!plan.solo&&!r.reaction)?origin:actor);
+        }else if(e.anchor==='place')paint(place);
+        else if(r.friendly){
+          if(s.role!=='party'&&(s.target!=='地面'||r.healAt!=null))paint(actor);
+        }else if(!plan.count){
+          if(valid(r.target))paint(r.target);
+        }else{
+          const event=r.impacts.findLast(v=>v.at<=e.start+.001);
+          if(event)for(const m of event.targets){if(valid(m))paint(m)}
+          else if(e.start<plan.first&&valid(r.target)&&!r.area)paint(r.target);
+        }
+      }
+      if(!back&&r.healAt!=null&&time-r.healAt<450)text('治療 HIT',actor.x,actor.y-155,'#b3ffc8');
+    }
+  }
+  return {runs,load,clear,step,start,respond,draw,drawBody,lift,cancel,prepare,has:id=>entries.has(id)};
+})();
+
 // Profession casts share the actor's action channel. XML timings and costs are
 // preserved; unknown server damage/status/area rules are not fabricated.
-const professionCastState={preparedId:null,loading:false,epoch:0,pending:[],flights:[],effects:[],art:new Map(),pendingArt:new Map(),last:null};
+const professionCastState={preparedId:null,nextSlide:null,loading:false,epoch:0,pending:[],flights:[],effects:[],art:new Map(),pendingArt:new Map(),last:null};
 function professionCastSkill(id){return ROUTE_DATA.professionSkills?.skills?.[String(id)]||null}
-function professionExecutionSupport(skill){
-  if(skill.execution.kind==='special')return {ok:false,reason:'此招需要額外的召喚／互動機制，目前僅收錄原始資料。'};
+function slideInProgress(){
+  const active=skillDemoState.active;
+  return active?.skill.groupId===84&&active.phase==='casting';
+}
+function canQueueSlide(skill){
+  return skill.groupId===84&&(slideInProgress()||(!skillDemoState.active&&skillStatus.remaining(skill)>0));
+}
+function flushNextSlide(){
+  const next=professionCastState.nextSlide;
+  if(!next||skillDemoState.recovery>0||skillStatus.remaining(next.skill)>0)return;
+  professionCastState.nextSlide=null;
+  if(busy||next.map!==map||next.job!==licenseState.currentJob||next.item!==equipment.mainhand)return;
+  // Re-enter the normal cast path, including resource, terrain and range checks.
+  void castProfessionSkill(next.skill.id,next.point);
+}
+function professionExecutionSupport(skill,{ignoreRecovery=false}={}){
+  if(!ignoreRecovery&&!canQueueSlide(skill)){
+    const reason=skillStatus.reason(skill);
+    if(reason)return {ok:false,reason};
+  }
+  if(skill.execution.kind==='special'&&!skillScenes.has(skill.id))return {ok:false,reason:'此招需要額外的召喚／互動機制，目前僅收錄原始資料。'};
   if([skill.spCost,skill.ocpCost,skill.hpCost].some(value=>!Number.isFinite(value)||value<0))return {ok:false,reason:'此招的資源消耗規則尚未解析。'};
   if(skill.hpCost>0&&!Number.isFinite(characterResources.hp.current))return {ok:false,reason:'此招消耗HP；角色HP規則尚待確認。'};
+  if(skillScenes.has(skill.id))return {ok:true};
   // The exporter marks playable effects on the skill before their art data loads.
   const deferredEffect=professionVisualsDeferred()&&(skill.effects?.previewObjectId||skill.effects?.availableObjectIds?.some(Boolean));
   if(!professionCastBody(skill)&&!professionPreviewEffect(skill)&&!deferredEffect&&skill.execution.kind!=='movement')return {ok:false,reason:'原始動作與直接特效尚未找到可播放項目。'};
@@ -2809,11 +3548,12 @@ function professionExecutionSupport(skill){
 function professionFriendlyTarget(skill){return skill.execution.kind==='heal'||skill.execution.kind==='buff'&&skill.targetMode==='ENTITY'}
 function professionCastNotice(message){skillDemoState.message=message;say(message);if(typeof refreshProfessionPanel==='function')refreshProfessionPanel();if(typeof refreshSkillHotbar==='function')refreshSkillHotbar()}
 function professionCastRule(skill){
+  if(skill.targetMode==='GROUND')return {mode:'FREE_SQUARE',range:skill.range,alignmentToleranceWorld:1};
   const known=skillDemoData.skills.find(row=>row.id===skill.id);
   return {mode:known?.rangeMode||(skill.physical&&skill.range<=4?'FIXED_X':skill.rangeMode||'FREE_SQUARE'),range:skill.range,alignmentToleranceWorld:1};
 }
 function professionCastTarget(active){return active.targetId==='local-player'?actor:motionWorld?.mapId===active.mapId?motionWorld.monsters.find(m=>m.id===active.targetId&&!m.dead):null}
-function professionCastReach(skill,target){return target===actor||skill.targetMode==='SELF'&&!(skill.groupId===27&&target?.id)||AgoAttackGeometry.contains(map,actor,target,professionCastRule(skill))&&AgoGrid.clearSegment(map,actor,target)}
+function professionCastReach(skill,target){return target===actor||skill.targetMode==='GROUND'&&target?.x===actor.x&&target.y===actor.y||skill.targetMode==='SELF'&&!(skill.groupId===27&&target?.id)||AgoAttackGeometry.contains(map,actor,target,professionCastRule(skill))&&AgoGrid.clearSegment(map,actor,target)}
 function professionCastBody(skill,prepare=false){
   const candidates=prepare?skill.body?.prepareCandidates:skill.body?.candidates;
   const family=playerWeapon?.actionFamily||primaryUnarmedFamily();
@@ -2840,6 +3580,7 @@ function professionPreviewEffect(skill){
   return professionCastEffectIds(skill).find(id=>professionVisualDefinition(id)?.actions?.wait)||null;
 }
 async function loadProfessionCastAssets(skill,epoch){
+  if(skillScenes.has(skill.id)){await skillScenes.prepare(skill);return epoch===professionCastState.epoch}
   if(professionVisualsDeferred()&&professionCastEffectIds(skill).length){
     try{ROUTE_DATA.professionSkills.visuals=await loadPreviewPart('profession-visuals')}
     catch{
@@ -2853,12 +3594,18 @@ async function loadProfessionCastAssets(skill,epoch){
   const effect=professionPreviewEffect(skill);if(effect)await requestProfessionArt(effect);
   return true;
 }
-function clearProfessionCasts(){professionCastState.epoch++;professionCastState.preparedId=null;professionCastState.pending.length=0;professionCastState.flights.length=0;professionCastState.effects.length=0;professionCastState.loading=false}
-function cancelProfessionPreparation(){professionCastState.epoch++;professionCastState.preparedId=null;professionCastState.loading=false}
+function clearProfessionCasts(){skillScenes.clear();cancelProfessionPreparation();professionCastState.pending.length=0;professionCastState.flights.length=0;professionCastState.effects.length=0}
+function cancelProfessionPreparation(){professionCastState.epoch++;professionCastState.preparedId=null;professionCastState.nextSlide=null;professionCastState.loading=false}
 async function prepareProfessionSkill(id){
   const skill=professionCastSkill(id),access=skill&&professionSkillAccess(skill);if(!access?.ok){professionCastNotice(access?.reason||'沒有這個技能');return false}
   if(skill.targetMode==='SELF')return castProfessionSkill(id,null);
   if(professionCastState.loading)return false;
+  if(canQueueSlide(skill)){
+    if(professionCastState.nextSlide)return true; // Repeated presses keep the confirmed point.
+    professionCastState.preparedId=skill.id;
+    professionCastNotice('神行滑步 · 請點選下一個落點。');
+    canvas.focus({preventScroll:true});return true;
+  }
   cancelStrawAttack();cancelPlayerAction();cancelNpcInteraction();keys.clear();path=[];walkGoal=null;walking=false;
   const epoch=++professionCastState.epoch,mapId=map.id,job=licenseState.currentJob,item=equipment.mainhand;professionCastState.loading=true;
   try{if(!await loadProfessionCastAssets(skill,epoch)||epoch!==professionCastState.epoch||mapId!==map.id||job!==licenseState.currentJob||item!==equipment.mainhand||!professionSkillAccess(skill).ok)return false;
@@ -2867,11 +3614,11 @@ async function prepareProfessionSkill(id){
     canvas.focus({preventScroll:true});return true;
   }finally{if(epoch===professionCastState.epoch)professionCastState.loading=false}
 }
-function professionCastTargetValid(skill,target){
+function professionCastTargetValid(skill,target,origin=actor){
   if(skill.targetMode==='SELF')return {ok:true,target:skill.execution.kind==='heal'?actor:skill.groupId===27&&target&&isTestCombatTarget(target)&&motionWorld?.monsters.includes(target)?target:null};
   if(skill.targetMode==='GROUND'){
     if(!target||![target.x,target.y].every(Number.isFinite)||!AgoGrid.allowed(map,Math.floor(target.x/map.cellSize),Math.floor(target.y/map.cellSize)))return {ok:false,reason:'請指定可通行地面。'};
-    if(skill.execution.kind==='movement'&&(!AgoGrid.sameComponent(map,actor,target)||!AgoGrid.clearSegment(map,actor,target)))return {ok:false,reason:'此移動預覽不能穿越阻擋或跨入其他地形區。'};
+    if((skill.execution.kind==='movement'||[24,85,88].includes(skill.groupId))&&(!AgoGrid.sameComponent(map,origin,target)||!AgoGrid.clearSegment(map,origin,target)))return {ok:false,reason:'此移動預覽不能穿越阻擋或跨入其他地形區。'};
     return {ok:true,target:{x:target.x,y:target.y}};
   }
   if(professionFriendlyTarget(skill))return target===actor?{ok:true,target:actor}:{ok:false,reason:'請點自己的角色；目前未建立友方隊伍目標。'};
@@ -2880,7 +3627,15 @@ function professionCastTargetValid(skill,target){
 async function castProfessionSkill(id,target=null){
   const skill=professionCastSkill(id),access=skill&&professionSkillAccess(skill);if(!access?.ok){professionCastNotice(access?.reason||'沒有這個技能');return false}
   if(professionCastState.loading)return false;
-  if(skillDemoState.recovery>0){professionCastNotice('技能後置中，剩 '+skillDemoState.recovery.toFixed(2)+' 秒。');return false}
+  if(canQueueSlide(skill)){
+    // One point in world space, relative to the landing rather than the moving sprite.
+    const valid=professionCastTargetValid(skill,target,skillDemoState.active?.point??actor);
+    if(!valid.ok){professionCastNotice(valid.reason);return false}
+    professionCastState.preparedId=null;
+    professionCastState.nextSlide={skill,point:valid.target,map,job:licenseState.currentJob,item:equipment.mainhand};
+    professionCastNotice('神行滑步 · 已預選下一個落點。');return true;
+  }
+  if(skillDemoState.recovery>0){professionCastNotice('角色動作尚未結束，剩 '+skillDemoState.recovery.toFixed(2)+' 秒。');return false}
   const valid=professionCastTargetValid(skill,target);if(!valid.ok){professionCastNotice(valid.reason);return false}target=valid.target;
   const clicked=skill.targetMode==='GROUND'?motionMonsterAt(target):null;
   const groundCandidate=skill.targetMode==='GROUND'?(clicked&&isTestCombatTarget(clicked)?clicked:selectedStraw()||practiceEnemy()):null;
@@ -2905,7 +3660,7 @@ async function castProfessionSkill(id,target=null){
 function beginProfessionCast(active){
   const s=active.skill,access=professionSkillAccess(s);if(!access.ok){cancelDemoSkill();professionCastNotice(access.reason);return false}
   if(s.hpCost>0&&(!Number.isFinite(characterResources.hp.current)||characterResources.hp.current<=s.hpCost)){cancelDemoSkill();professionCastNotice('此招需要已確認的角色HP，或目前HP不足。');return false}
-  if(s.groupId===27){
+  if(s.groupId===27&&!skillScenes.has(s.id)){
     // Preserve the user's calibrated single fire, five pulses and full body lock.
     active.professionSkill=false;active.skill={...skillDemoData.skills.find(row=>row.id===10471),spCost:s.spCost,ocpCost:s.ocpCost,sourceSkillId:s.id,rank:s.rank};
     active.action=professionCastBody(s)?.action;
@@ -2913,15 +3668,26 @@ function beginProfessionCast(active){
   }
   if(characterResources.sp.current<s.spCost||characterResources.ocp.current<s.ocpCost){cancelDemoSkill();professionCastNotice('魔力SP或OCP不足。');return false}
   characterResources.sp.current-=s.spCost;AgoResources.spendOcp(characterResources,s.ocpCost);if(s.hpCost>0)characterResources.hp.current-=s.hpCost;
+  const reaction=AgoBuffRules.get(s);
+  if(reaction?.trigger){
+    // MAGIC.XML 無動作. Arm only. No target, cast pose, attack cue or HIT.
+    skillDemoState.active=null;skillDemoState.armed=false;strawExercise.phase='idle';
+    skillStatus.begin(s,0);skillStatus.activate(s);
+    professionCastState.last={skillId:s.id,name:s.name,kind:'buff',started:true};
+    professionCastNotice(s.name+' · 等待物理受擊 '+reaction.durationMs/1000+' 秒'+(inTestArena()?'。可按左上方「受擊測試」。':'。'));
+    return true;
+  }
+  if(skillScenes.has(s.id))return skillScenes.start(active);
   const pose=professionCastBody(s),ticks=pose?.action.sequence?.reduce((sum,row)=>sum+row.ticks,0)||0;
   active.bodyMs=s.bodyMs>0?s.bodyMs:ticks*50;
   active.phase=s.prepareMs>0?'preparing':'casting';active.elapsed=0;active.origin={x:actor.x,y:actor.y};facing=active.facing;
   active.releaseTimes=(s.hitTimes?.length?s.hitTimes:s.releaseMs?.length?s.releaseMs:[Math.max(0,active.bodyMs)]).map(Number).filter(Number.isFinite).sort((a,b)=>a-b);
   active.bodyMs=Math.max(active.bodyMs,1);active.endMs=Math.max(active.bodyMs,...active.releaseTimes);
-  skillDemoState.recovery=(s.prepareMs+active.bodyMs+Math.max(0,s.recoveryMs||0))/1000;
+  skillDemoState.recovery=(s.prepareMs+active.bodyMs)/1000;
+  skillStatus.begin(s,s.prepareMs+active.bodyMs);
   path=[];walkGoal=null;walking=false;setProfessionBody(active,active.phase==='preparing');
   professionCastState.last={skillId:s.id,name:s.name,kind:s.execution.kind,started:true};
-  professionCastNotice(s.name+' Lv.'+s.rank+' · SP −'+s.spCost+'／OCP −'+s.ocpCost+(s.execution.kind==='attack'?' · 先核對動作與HIT；傷害公式待還原。':s.execution.kind==='buff'||s.execution.kind==='special'?' · 原始施放特效預覽；伺服器狀態效果尚未套用。':s.execution.kind==='heal'?' · 治療基值已讀取，完整修正公式待還原。':''));
+  professionCastNotice(s.name+' Lv.'+s.rank+' · SP −'+s.spCost+'／OCP −'+s.ocpCost+(reaction?' · 生效後可在左上方查看剩餘時間。':s.execution.kind==='attack'?' · 先核對動作與HIT；傷害公式待還原。':s.execution.kind==='buff'||s.execution.kind==='special'?' · 原始施放特效預覽；伺服器狀態效果尚未套用。':s.execution.kind==='heal'?' · 治療基值已讀取，完整修正公式待還原。':''));
   return true;
 }
 function setProfessionBody(active,prepare){
@@ -2938,6 +3704,7 @@ function startProfessionEffect(id,point,castId,owner='released'){
 }
 function releaseProfessionHit(active){
   const s=active.skill,target=professionCastTarget(active),known=skillDemoData.skills.find(row=>row.id===s.id),effect=professionPreviewEffect(s);
+  if(active.releaseIndex===0)skillStatus.activate(s);
   if(s.execution.kind==='movement'){
     if(AgoGrid.allowed(map,Math.floor(active.point.x/map.cellSize),Math.floor(active.point.y/map.cellSize))&&AgoGrid.sameComponent(map,actor,active.point)&&AgoGrid.clearSegment(map,actor,active.point)&&professionCastReach(s,active.point)){
       if(effect)startProfessionEffect(effect,actor,active.id);actor.x=active.point.x;actor.y=active.point.y;hasMoved=true;followActor();
@@ -2970,9 +3737,9 @@ function stepProfessionCast(active,dt){
   if(active.mapId!==map.id||active.jobId!==licenseState.currentJob||active.itemId!==equipment.mainhand||!professionSkillAccess(s,{ignoreRecovery:true}).ok){cancelDemoSkill();return}
   if(s.targetMode==='ENTITY'&&!target){cancelDemoSkill();return}
   if(active.phase==='approach'){
-    const point=target||active.point;if(!professionCastReach(s,point)){if(!path.length){cancelDemoSkill();professionCastNotice('目標已移出可施放位置，請重新指定。')}return}
+    const point=s.targetMode==='GROUND'?active.point:target||active.point;if(!professionCastReach(s,point)){if(!path.length){cancelDemoSkill();professionCastNotice('目標已移出可施放位置，請重新指定。')}return}
     if(!beginProfessionCast(active))return;
-    if(!active.professionSkill)return;
+    if(active.scene||!active.professionSkill)return;
   }
   if(active.phase==='preparing'){
     active.elapsed+=dt;playerActionState.time=active.elapsed;if(active.elapsed*1000+1e-7<s.prepareMs)return;
@@ -3008,7 +3775,7 @@ function drawProfessionCasts(){
 function handlePreparedProfessionPoint(point){
   const id=professionCastState.preparedId;if(id===null)return false;const s=professionCastSkill(id);if(!s)return false;
   if(s.targetMode==='GROUND'){
-    if(!professionCastTargetValid(s,point).ok){cancelProfessionPreparation();return false}
+    if(!canQueueSlide(s)&&!professionCastTargetValid(s,point).ok){cancelProfessionPreparation();return false}
     void castProfessionSkill(id,point);return true;
   }
   if(s.targetMode==='SELF'){void castProfessionSkill(id,null);return true}
@@ -3028,7 +3795,7 @@ function professionPanelJobs(){return Array.isArray(professionPanelData.jobs)?pr
 function professionPanelJob(id){return professionPanelJobs().find(job=>Number(job.id)===Number(id))||null}
 function professionPanelCurrentId(){return Number(professionCurrentJob()?.id||licenseState.currentJob||1)}
 function professionPanelSkill(id){return professionPanelData.skills?.[String(id)]||null}
-function professionPanelGroups(jobId=professionPanelState.selectedJobId){const job=professionPanelJob(jobId);return (job?.groupIds||[]).map(id=>professionPanelData.groups?.[String(id)]).filter(Boolean)}
+function professionPanelGroups(jobId=professionPanelState.selectedJobId){const job=professionPanelJob(jobId);return (job?.groupIds||[]).map(id=>professionPanelData.groups?.[String(id)]).filter(g=>g&&![500,501].includes(g.id))}
 function professionPanelLevels(group,jobId){return (group.levelsByJob?.[String(jobId)]||group.levelIds||[]).map(id=>typeof id==='object'?id:professionPanelSkill(id)).filter(Boolean).sort((a,b)=>a.rank-b.rank)}
 function professionPanelRank(group,jobId=professionPanelState.selectedJobId){const levels=professionPanelLevels(group,jobId),stored=professionPanelState.ranks.get(jobId+':'+group.id)||0;return {levels,index:Math.max(0,Math.min(stored,levels.length-1))}}
 function professionPanelLocked(){return professionPanelState.busy||!!busy||crossOutBodyLocked()}
@@ -3036,7 +3803,18 @@ function professionPanelAccess(skill){return skill?professionSkillAccess(skill):
 function professionPanelTarget(){return selectedStraw()||practiceEnemy()}
 function professionPanelFriendlySelection(skill){return skill.targetMode==='ENTITY'&&['heal','buff'].includes(skill.execution?.kind)}
 function professionPanelPrimaryLabel(skill){return skill.targetMode==='SELF'?'施放':skill.targetMode==='ENTITY'&&!professionPanelFriendlySelection(skill)&&professionPanelTarget()?'施放':'選擇目標'}
-function professionPanelRequirements(skill,jobId){const learned=(skill.learnJobs||[]).find(row=>Number(row.jobId)===Number(jobId));return ['JLv.'+(learned?.jobLevel||1),skill.prerequisiteId?'前置 '+(professionPanelSkill(skill.prerequisiteId)?.name||skill.prerequisiteId):'',skill.equipment?.length?'武器 '+skill.equipment.join('／'):''].filter(Boolean).join(' · ')}
+function professionPanelUsage(skill){
+  if(skill.passive)return '';
+  const usage=professionSkillUsage(skill);
+  const status=usage.learned?'已學':usage.learnedRank?'已學至 Lv.'+usage.learnedRank:'試用';
+  if(usage.shared)return usage.learned?'已學 · 可跨職施放':usage.learnedRank?status+' · 已學等級可跨職施放':'可跨職試用';
+  return status+' · '+(usage.restrictedTo.length?professionJobNames(usage.restrictedTo)+'限定':'無可用職業');
+}
+function professionPanelRequirements(skill,jobId){
+  const source=(skill.learnJobs||[]).find(row=>Number(row.jobId)===Number(jobId));
+  return ['JLv.'+(source?.jobLevel||1),skill.prerequisiteId?'前置 '+(professionPanelSkill(skill.prerequisiteId)?.name||skill.prerequisiteId):'',
+    skill.equipment?.length?'武器 '+skill.equipment.join('／'):'',professionPanelUsage(skill)].filter(Boolean).join(' · ');
+}
 function refreshProfessionPanel(){if(!professionPanelState.ready)return;professionPanelState.selectedJobId=licenseUiState.skillJobId||licenseState.currentJob;if(licenseNodes.ready)renderNativeLicenseSkills()}
 function closeProfessionPanel(){$('license-dialog')?.close();canvas.focus({preventScroll:true})}
 function openProfessionPanel(jobId){return openNativeLicenseSkills(jobId)}
@@ -3068,7 +3846,10 @@ function skillHotbarLoad(){
   try{saved=JSON.parse(localStorage.getItem(skillHotbarStorageKey)||'null')}catch(_){return}
   if(!saved||saved.version!==1)return;
   if(Array.isArray(saved.pages))state.pages=Array.from({length:14},(_,page)=>Array.from({length:10},(_,cell)=>{
-    const id=saved.pages[page]?.[cell],skill=skillHotbarSkill(id);return skillHotbarBindable(skill)?Number(skill.id):null;
+    const id=saved.pages[page]?.[cell],skill=skillHotbarSkill(id);
+    // The optional scene pack enables Phantom Sword after storage is read.
+    // Keep its slot, but still check availability on assignment and use.
+    return skillHotbarBindable(skill)||(skill?.groupId===24&&!skill.passive)?Number(skill.id):null;
   }));
   // Migrate the first visible page, but never restore custom key bindings.
   const page=saved.rows?.[0];if(Number.isInteger(page)&&page>=0&&page<14)state.rows=[page];
@@ -3174,6 +3955,10 @@ function refreshSkillHotbar(){
     const slot=state.slots[index],skill=skillHotbarSlotSkill(index),binding=state.bindings[index],access=skill?skillHotbarAccess(skill):null;
     const keyLabel=skillHotbarBindingLabel(binding),icon=typeof skill?.icon==='string'?skill.icon:skill?.icon?.image;
     if(slot.key.textContent!==keyLabel)slot.key.textContent=keyLabel;
+    const cd=skill?skillStatus.cooldownSeconds(skill):0;
+    if(slot.seconds!==cd){
+      slot.seconds=cd;slot.timer.hidden=!cd;slot.timer.textContent=cd?String(cd):'';
+    }
     const signature=JSON.stringify([skill?.id,icon,skill?.rank,skill?.name]);
     if(signature!==slot.contentSignature){
       slot.contentSignature=signature;slot.content.replaceChildren();
@@ -3183,12 +3968,16 @@ function refreshSkillHotbar(){
         const rank=skillHotbarElement('small','skill-hotbar-rank',skill.rank||'');slot.content.append(rank);
       }
     }
-    const availability=JSON.stringify([skill?.id,access?.ok,access?.reason,keyLabel,state.pending.has(index)]);
+    const applied=!!skillStatus.get(skill?.groupId);
+    const queueable=skill&&canQueueSlide(skill);
+    const availability=JSON.stringify([skill?.id,access?.ok,access?.reason,keyLabel,state.pending.has(index),applied,queueable]);
     if(availability!==slot.availabilitySignature){
       slot.availabilitySignature=availability;
+      slot.button.dataset.applied=String(applied);
       slot.button.dataset.skillId=skill?String(skill.id):'';slot.button.dataset.unavailable=String(!!skill&&!access?.ok);
       slot.button.disabled=state.pending.has(index);slot.button.setAttribute('aria-label',(skill?.name||'空白快捷格')+'，'+keyLabel);
-      slot.button.title=(skill?skill.name+' · '+(access?.ok?'可施放':access?.reason||'目前無法施放'):'空白快捷格')+'\n'+keyLabel+(skill?' · 右鍵或拖出移除':'');slot.button.draggable=!!skill;
+      const ready=queueable?'可預選下一個落點':applied?'可重施，會再消耗資源並刷新時間':'可施放';
+      slot.button.title=(skill?skill.name+' · '+(access?.ok?ready:access?.reason||'目前無法施放'):'空白快捷格')+'\n'+keyLabel+(skill?' · 右鍵或拖出移除':'');slot.button.draggable=!!skill;
     }
   }
   if(n.status.textContent!==state.message)n.status.textContent=state.message;
@@ -3197,6 +3986,18 @@ function setupSkillHotbar(){
   const state=skillHotbarState;if(state.ready)return true;const host=document.getElementById('skill-hotbar');if(!host)return false;
   skillHotbarLoad();
   const style=skillHotbarElement('style');style.textContent=`
+#active-buffs{position:absolute;left:12px;z-index:8;display:flex;gap:4px;align-items:center;flex-wrap:wrap;max-width:min(278px,70%);pointer-events:none}
+#active-buffs .effect-badge{position:relative;width:35px;height:35px;border-radius:4px;box-sizing:content-box;border:1px solid #f7d899;background:#161922;box-shadow:0 1px 3px #0009;pointer-events:auto;cursor:help}
+.effect-badge img{width:35px;height:35px;display:block;image-rendering:pixelated;border-radius:3px}
+.effect-badge b{position:absolute;bottom:0;right:0;background:#140f0dd9;padding:0 3px;border-radius:3px;font:700 11px/14px Arial;color:#fff4d2}
+.effect-badge[data-inactive=true] img{filter:grayscale(1);opacity:.55}
+.effect-badge .effect-detail{display:none;position:absolute;top:41px;left:0;width:min(226px,48vw);padding:9px 11px;border:1px solid #a5895a;border-radius:6px;background:#171310f5;box-shadow:0 3px 10px #0006;color:#fff1cd;white-space:pre-line;pointer-events:none;font:13px/1.6 "Microsoft JhengHei",sans-serif}
+.effect-badge:is(:hover,:focus-visible){z-index:2;outline:2px solid #ffeabe}
+.effect-badge:is(:hover,:focus-visible) .effect-detail{display:block}
+#test-incoming{order:1;pointer-events:auto;padding:5px 8px;border:1px solid #d2ab6c;background:#2d211aed;border-radius:4px;font:700 12px/18px "Microsoft JhengHei",sans-serif;color:#ffe6a2}
+#test-incoming:hover{background:#503925}
+.skill-hotbar-timer:not([hidden]){position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;background:#15131988;color:white;text-shadow:1px 1px 2px black;font:700 18px/1 Arial}
+.skill-hotbar-cell[data-applied=true]::after{content:"";position:absolute;inset:0;border:2px solid #96efc3;pointer-events:none;border-radius:2px}
 #skill-hotbar{max-width:100%;margin:10px 0;color:#e9eeee;font:13px/1.4 "Microsoft JhengHei",sans-serif;overflow-x:auto}
 .skill-hotbar-head{display:flex;align-items:center;gap:12px;margin-bottom:6px}.skill-hotbar-head strong{font-size:14px}.skill-hotbar-head button{padding:5px 9px}
 .skill-hotbar-row{display:flex;align-items:flex-end;gap:9px;margin:7px 0}.skill-hotbar-frame{width:427px;height:67px;flex:none;position:relative;background-size:427px 49px;background-repeat:no-repeat;background-position:left bottom;image-rendering:pixelated}
@@ -3219,7 +4020,8 @@ function setupSkillHotbar(){
       button.addEventListener('dragstart',event=>{const skill=skillHotbarSlotSkill(index),at=skillHotbarCell(index);if(!skill){event.preventDefault();return}state.drag={...at,id:skill.id,accepted:false};event.dataTransfer?.setData('application/x-ago-skill',String(skill.id));if(event.dataTransfer)event.dataTransfer.effectAllowed='move'});
       button.addEventListener('dragover',event=>event.preventDefault());button.addEventListener('drop',event=>dropSkillOnHotbar(event,index));
       button.addEventListener('dragend',event=>{const source=state.drag;if(source&&!source.accepted&&(!event.dataTransfer||event.dataTransfer.dropEffect==='none')){state.pages[source.page][source.cell]=null;if(typeof professionCastState!=='undefined'&&professionCastState.preparedId===source.id)cancelProfessionPreparation();skillHotbarSave();refreshSkillHotbar();skillHotbarSetMessage('已移除快捷技能。')}state.drag=null});
-      bar.append(button);state.slots.push({button,key,content});
+      const timer=skillHotbarElement('span','skill-hotbar-timer');timer.hidden=true;
+      button.append(timer);bar.append(button);state.slots.push({button,key,content,timer});
     }
     const controls=skillHotbarElement('div','skill-hotbar-pages'),previous=skillHotbarButton('‹',()=>skillHotbarChangePage(row,-1)),label=skillHotbarElement('span'),next=skillHotbarButton('›',()=>skillHotbarChangePage(row,1));
     previous.setAttribute('aria-label','第'+(row+1)+'列上一頁');next.setAttribute('aria-label','第'+(row+1)+'列下一頁');controls.append(previous,label,next);pageLabels.push(label);line.append(bar,controls);host.append(line);
@@ -3305,9 +4107,15 @@ function nativeInventoryPositionTooltip(panel,detail){
   detail.style.width=width+'px';detail.style.left=(left-rect.left)+'px';
 }
 function nativeInventoryTooltip(id,catalog=false,show=true){const node=nativeInventoryUiState.nodes[catalog?'catalogDetail':'bagDetail'];if(!node)return;node.hidden=!show;if(show){node.textContent=nativeInventoryItemDescription(nativeInventoryItem(id));nativeInventoryPositionTooltip(nativeInventoryUiState.nodes[catalog?'catalog':'bag'],node)}}
+function validPreviewShield(item,main=professionHeldItem()){
+  if(!item||item.slot!=='offhand'||item.category!=='盾'||!testBag.get(item.id))return false;
+  if(!item.allowedJobs?.includes(licenseState.currentJob)||!inTestArena()&&item.levelRequirement>licenseState.level)return false;
+  return !main||!['W03','W04','W14','W16','W19'].includes(professionItemFamily(main));
+}
 function nativeInventoryCanEquip(item){
   if(!item)return {ok:false,reason:'請先選擇物品。'};
   if(!(testBag.get(item.id)>0))return {ok:false,reason:'背包沒有這件物品。'};
+  if(item.slot==='offhand'&&item.category==='盾')return validPreviewShield(item)?{ok:true}:{ok:false,reason:'請確認職業、等級，並先卸下雙手武器。'};
   if(item.slot==='mainhand')return weaponEligibility(item.id);
   if(item.slot==='accessory'&&ROUTE_DATA.items.equipment.accessoryItemIds.includes(item.id))return {ok:true};
   return {ok:false,reason:'此物品的裝備／使用效果尚未接入；原始說明可查看。'};
@@ -3316,7 +4124,9 @@ async function nativeInventoryEquip(id=nativeInventoryUiState.selectedId,preferr
   if(nativeInventoryLocked())return false;const item=nativeInventoryItem(id),check=nativeInventoryCanEquip(item);
   if(!check.ok){nativeInventoryMessage(check.reason);return false}
   let accepted;
-  if(item.slot==='accessory'&&['accessory1','accessory2'].includes(preferredSlot)){
+  if(item.slot==='offhand'&&item.category==='盾'){
+    nativeInventoryStop();registerArenaItem(item.id);equipment.offhand=item.id;accepted=true;refreshEquipmentDisplay();
+  }else if(item.slot==='accessory'&&['accessory1','accessory2'].includes(preferredSlot)){
     equipment[preferredSlot]=item.id;const picker=$('equip-'+preferredSlot);if(picker)picker.value=String(item.id);accepted=updateEquipment();
   }else accepted=equipFromTestBag(item.id);
   if(!accepted){nativeInventoryMessage($('arena-notice')?.textContent||'無法裝備。');return false}
@@ -3325,7 +4135,8 @@ async function nativeInventoryEquip(id=nativeInventoryUiState.selectedId,preferr
 }
 async function nativeInventoryUnequip(slot){
   if(nativeInventoryLocked()||!equipment[slot])return false;
-  if(!['mainhand','accessory1','accessory2'].includes(slot)){nativeInventoryMessage('此槽尚未接入裝卸。');return false}
+  if(!['mainhand','offhand','accessory1','accessory2'].includes(slot)){nativeInventoryMessage('此槽尚未接入裝卸。');return false}
+  if(slot==='offhand')nativeInventoryStop();
   equipment[slot]=0;const picker=typeof $==='function'?$('equip-'+slot):null;if(picker)picker.value='0';
   if(slot==='mainhand')await loadPlayerWeapon(0);refreshEquipmentDisplay();nativeInventoryMessage('已卸下裝備。');refreshNativeInventoryUI();if(typeof refreshSkillHotbar==='function')refreshSkillHotbar();return true;
 }
@@ -3388,7 +4199,7 @@ function nativeInventoryBuildEquipment(){
     button.addEventListener('focus',()=>{if(equipment[slot.id])describe(equipment[slot.id])});button.addEventListener('blur',()=>describe(null,false));
     button.addEventListener('dblclick',()=>void nativeInventoryUnequip(slot.id));button.addEventListener('dragover',event=>event.preventDefault());
     button.addEventListener('contextmenu',event=>{event.preventDefault();void nativeInventoryUnequip(slot.id)});
-    button.addEventListener('drop',event=>{event.preventDefault();const id=Number(event.dataTransfer?.getData('application/x-ago-item')||event.dataTransfer?.getData('text/plain'));const item=nativeInventoryItem(id),matches=slot.id==='mainhand'&&item?.slot==='mainhand'||slot.id.startsWith('accessory')&&item?.slot==='accessory';if(!matches){nativeInventoryMessage('這件物品不能裝入'+slot.name+'。');return}void nativeInventoryEquip(id,slot.id)});
+    button.addEventListener('drop',event=>{event.preventDefault();const id=Number(event.dataTransfer?.getData('application/x-ago-item')||event.dataTransfer?.getData('text/plain'));const item=nativeInventoryItem(id),matches=slot.id==='offhand'&&item?.slot==='offhand'||slot.id==='mainhand'&&item?.slot==='mainhand'||slot.id.startsWith('accessory')&&item?.slot==='accessory';if(!matches){nativeInventoryMessage('這件物品不能裝入'+slot.name+'。');return}void nativeInventoryEquip(id,slot.id)});
     panel.append(button);state.equipmentSlots.set(slot.id,button);
   }
   panel.append(detail);state.nodes.equipment=panel;
@@ -3630,7 +4441,7 @@ function handleNativeInterfaceKey(event){
   if(String(event.key).toLowerCase()==='escape'){
     if($('license-dialog').open){event.preventDefault();$('license-dialog').close();return true}
     if(nativeUiCloseTop()){event.preventDefault();return true}
-    if(!crossOutBodyLocked()&&!skillDemoState.active&&professionCastState.preparedId===null&&!playerActionState.key&&!keys.size&&!path.length){event.preventDefault();openNativeInterfaceWindow(12002);return true}
+    if(!crossOutBodyLocked()&&!skillDemoState.active&&professionCastState.preparedId===null&&!professionCastState.nextSlide&&!professionCastState.loading&&!playerActionState.key&&!keys.size&&!path.length){event.preventDefault();openNativeInterfaceWindow(12002);return true}
   }
   return false;
 }
@@ -4044,7 +4855,7 @@ function updateEquipment(){
   void loadPlayerWeapon(equipment.mainhand);refreshEquipmentDisplay();return true;
 }
 function refreshEquipmentDisplay(){
-  const percent=Object.values(equipment).reduce((total,id)=>total+(ROUTE_DATA.items.items.find(i=>i.id===id)?.moveSpeedPercent||0),0);
+  const percent=Object.values(equipment).reduce((total,id)=>total+(ROUTE_DATA.items.items.find(i=>i.id===id)?.moveSpeedPercent||0),skillStatus.sum('moveSpeedPercent'));
   speed=baseSpeed*(1+percent/100);
   const count=[equipment.accessory1,equipment.accessory2].filter(Boolean).length,weapon=weaponItem(equipment.mainhand);
   $('equipment-summary').textContent=`${weapon?.name||'未持武'} · 飾品 ${count}/2 · 走速 ${100+percent}%`;
@@ -4221,6 +5032,7 @@ function loadMapFallbackImages(m,ticket){
 }
 function refresh(){
   refreshResourceHud();
+  skillStatus.refresh();
   refreshAttackInspector();
   if(typeof refreshCombatStatistics==='function')refreshCombatStatistics();
   refreshSkillDemo();
@@ -4337,6 +5149,11 @@ function drawMapEffects(){
 function visible(o){return o.left+o.width>=camera.x&&o.top+o.height>=camera.y&&o.left<=camera.x+cw/zoom&&o.top<=camera.y+ch/zoom}
 function text(value,x,y,color='#e9f5ef'){ctx.font='12px "Microsoft JhengHei",sans-serif';ctx.textAlign='center';ctx.strokeStyle='#11232ddc';ctx.lineWidth=3/Math.max(.5,zoom);ctx.fillStyle=color;ctx.strokeText(value,x,y);ctx.fillText(value,x,y)}
 function drawActor(){
+  if(skillScenes.drawBody()){
+    const labelHeight=skillDemoState.active?.scene?.s.effect===232?210:140;
+    if(zoom>.3)text(localCharacterName,actor.x,actor.y-labelHeight,'#fff1c7');
+    return;
+  }
   drawWeaponTrails();
   const pose=playerPose(),definition=pose?.definition||hero,a=pose?.action||hero.actions.find(a=>a.action===(walking?'run':'wait'));
   const f=pose?.frame??(walking?Math.floor(anim/.11)%a.frame_count:0),[w,h]=pose?.canvas||definition.canvas,[px,py]=pose?.pivot||definition.pivot;
@@ -4409,6 +5226,7 @@ function render(){
   if(path.length){ctx.beginPath();ctx.moveTo(actor.x,actor.y);for(const p of path)ctx.lineTo(p.x,p.y);ctx.strokeStyle='#fff5a9bb';ctx.lineWidth=2/zoom;ctx.stroke()}
   if(walkGoal){ctx.strokeStyle='#ffe5a4';ctx.lineWidth=2/zoom;ctx.beginPath();ctx.ellipse(walkGoal.x,walkGoal.y,9,4.5,0,0,Math.PI*2);ctx.stroke()}
   if(blockedFlash){ctx.strokeStyle='#ff8f9d';ctx.lineWidth=3/zoom;ctx.strokeRect(blockedFlash.x*32,blockedFlash.y*32,32,32)}
+  skillScenes.draw(true);
   const entities=[];
   for(const [i,o] of map.objects.entries())if(visible(o))entities.push({y:o.sortY,draw:()=>ctx.drawImage(assets.objects[i],o.left,o.top)});
   if(explorerFlag('spawn')){for(const gen of map.generators)if(!hasLiveGenerator(gen))entities.push({y:gen.y,draw:()=>drawGenerator(gen)});
@@ -4419,6 +5237,7 @@ function render(){
   drawCombatVisuals();
   drawCommittedSkillFields();
   drawProfessionCasts();
+  skillScenes.draw(false);
   drawMotionRanges();
   drawStrawExercise();
   drawAttackFlights();
@@ -4426,6 +5245,16 @@ function render(){
   drawTargetLock();
   drawCoordinateMark();
   ctx.restore();
+  if(practiceState.feedback?.left>0){
+    const feedback=practiceState.feedback;
+    const point=AgoCoordinates.worldToScreen(map,actor,camera,zoom);
+    ctx.save();ctx.font='bold 14px "Microsoft JhengHei",sans-serif';ctx.textAlign='center';
+    const w=ctx.measureText?.(feedback.message)?.width||90;
+    const x=Math.min(cw-w/2-12,Math.max(w/2+12,point.x)),y=Math.max(20,point.y-143);
+    ctx.globalAlpha=Math.min(1,feedback.left*5);
+    ctx.fillStyle='#18120ee3';ctx.fillRect(x-w/2-9,y-17,w+18,25);
+    ctx.fillStyle='#ffdf99';ctx.fillText(feedback.message,x,y+1);ctx.restore();
+  }
 }
 function npcUiOpen(){return $('npc-dialog').open||$('boat-dialog').open||$('passage-dialog').open||$('guild-room-dialog').open}
 function tick(time){
@@ -4438,12 +5267,12 @@ function tick(time){
   if(!busy)stepResourceRecovery(elapsedSeconds);
   if(!busy&&!$('gate-dialog').open&&!npcUiOpen()&&!$('equipment-dialog').open&&(!$('license-dialog').open||$('license-dialog').dataset.nativeNonmodal==='true')&&!($('player-actions-dialog')?.open)&&!$('arena-dialog').open){
     if(!playerIsSwinging()&&!playerActionState.key)move(dt);else walking=false;
-    if(!busy)stepDemoSkill(dt);if(!busy)stepPlayerAction(dt);if(!busy)stepStrawAttack(dt);if(!busy)stepCombatVisuals(dt);if(!busy)stepPracticeEnemy(dt);if(!busy)checkNpcInteraction();
+    if(!busy)stepDemoSkill(dt,elapsedSeconds);if(!busy)stepPlayerAction(dt);if(!busy)stepStrawAttack(dt);if(!busy)stepCombatVisuals(dt);if(!busy)stepPracticeEnemy(dt);if(!busy)checkNpcInteraction();
     if(!busy&&!pendingNpc&&!npcUiOpen())checkBlockedPortals();
     if(!busy&&!pendingNpc&&!npcUiOpen()&&!$('gate-dialog').open)checkConditionalPortals();
     if(!busy&&!pendingNpc&&!npcUiOpen()&&!$('gate-dialog').open)checkGuildPortals();
     if(blockedFlash){blockedFlash.time-=dt;if(blockedFlash.time<=0)blockedFlash=null}
-  }
+  }else if(!busy)skillStatus.step(elapsedSeconds);
   render();if(time-hudTime>100){refresh();hudTime=time}requestAnimationFrame(tick);
 }
 setupQuickMap();
@@ -4474,7 +5303,9 @@ setupMonsterPractice();
 setupMonsterBook();
 setupProfessionPanel();
 setupSkillHotbar();
+skillStatus.setup();
 setupNativeInventoryUI();setupNativeInterface();
+if(document.baseURI)void skillScenes.load();
 $('equipment-close').addEventListener('click',()=>{$('equipment-dialog').close();canvas.focus({preventScroll:true})});
 $('fit').addEventListener('click',showOverview);$('close-overview').addEventListener('click',()=>{$('overview-dialog').close()});
 canvas.addEventListener('pointerdown',event=>{if(busy||event.button!==0)return;event.preventDefault();canvas.focus({preventScroll:true});const p=worldPoint(event);if(event.shiftKey){markWorldCoordinate(p);return}if(handlePreparedProfessionPoint(p))return;const exitCore=map.portals.find(g=>((p.x-g.x)/40)**2+((p.y-g.y)/28)**2<=1);if(exitCore){walkToPortal(exitCore);return}const npc=npcAt(p);if(npc){interactNpc(npc);return}const blocked=[...map.blockedPortals,...map.conditionalPortals,...(map.guildPortals||[])].find(g=>Math.hypot(p.x-g.x,p.y-g.y)<=g.triggerRadius);if(blocked){walkToBlocked(blocked);return}const gate=map.portals.find(g=>Math.hypot(p.x-g.x,p.y-g.y)<=g.triggerRadius);if(gate)walkToPortal(gate);else if(!probe(p))requestWalk(p)});

@@ -154,7 +154,7 @@ function handleNativeInterfaceKey(event){
   if(String(event.key).toLowerCase()==='escape'){
     if($('license-dialog').open){event.preventDefault();$('license-dialog').close();return true}
     if(nativeUiCloseTop()){event.preventDefault();return true}
-    if(!crossOutBodyLocked()&&!skillDemoState.active&&professionCastState.preparedId===null&&!playerActionState.key&&!keys.size&&!path.length){event.preventDefault();openNativeInterfaceWindow(12002);return true}
+    if(!crossOutBodyLocked()&&!skillDemoState.active&&professionCastState.preparedId===null&&!professionCastState.nextSlide&&!professionCastState.loading&&!playerActionState.key&&!keys.size&&!path.length){event.preventDefault();openNativeInterfaceWindow(12002);return true}
   }
   return false;
 }

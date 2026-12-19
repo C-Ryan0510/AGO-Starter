@@ -24,6 +24,7 @@ function buildResourceHud(variant){
     panel.append(node);resourceHud.fields.set(key,node);
   }
   const legend=$('movement-legend');legend.style.top=(layout.height+18)+'px';
+  const effects=$('active-buffs');if(effects)effects.style.top=(layout.height+12)+'px';
 }
 function refreshResourceHud(){
   if(!resourceHud.ready)return;

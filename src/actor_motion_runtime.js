@@ -66,7 +66,7 @@ function motionMonsterAt(point){
   }).sort((a,b)=>Math.hypot(point.x-a.x,point.y-a.y)-Math.hypot(point.x-b.x,point.y-b.y))[0]||null;
 }
 function drawLiveMonster(monster){
-  ctx.save();if(impactVisualFlashing(monster))ctx.filter='brightness(2)';
+  ctx.save();const lift=skillScenes.lift(monster);if(lift)ctx.translate(0,-lift);if(impactVisualFlashing(monster))ctx.filter='brightness(2)';
   try{
   if(monster.practice&&drawPracticeEnemy(monster))return;
   if(monster.monsterId===189&&drawStrawReaction(monster))return;

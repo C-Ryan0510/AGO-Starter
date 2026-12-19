@@ -14,9 +14,10 @@ function recordStrawContact(target,visualFacing=facing,context={}){
   const result=applyPracticeContact(target,context);if(result?.accepted===false)return false;
   if(typeof noteCombatContact==='function')noteCombatContact(target,result,context,beforeHP);
   AgoResources.hitOcp(characterResources);
+  AgoResources.restoreOcp(characterResources,skillStatus.sum('ocpPerHitBonus'));
   const count=(strawExercise.contacts.get(target.id)||0)+1;strawExercise.contacts.set(target.id,count);
   strawExercise.feedback.set(target.id,{time:0,count,detail:result?.label});updateStrawStatus();
-  beginImpactVisual(target,visualFacing);
+  if(!context.scene)beginImpactVisual(target,visualFacing);
   return true;
 }
 function releaseBasicProjectile(target,metadata={}){

@@ -3,9 +3,9 @@ const naturalRecoveryRules=ROUTE_DATA.resourceRules.naturalRecovery;
 const resourceRecoveryState={hp:AgoRecovery.clock(),sp:AgoRecovery.clock(),enemyId:null,enemy:AgoRecovery.clock()};
 function stepResourceRecovery(dt){
   if(busy)return;
-  const playerRecovery=AgoRecovery.step(characterResources.hp,resourceRecoveryState.hp,dt,naturalRecoveryRules?.playerHP,{dead:characterResources.hp.current===0});
+  const playerRecovery=AgoRecovery.step(characterResources.hp,resourceRecoveryState.hp,dt,naturalRecoveryRules?.playerHP,{dead:characterResources.hp.current===0,amountBonus:skillStatus.sum('hpRecoveryRate')});
   if(typeof noteCombatRecovery==='function')noteCombatRecovery('player',playerRecovery.restored);
-  AgoRecovery.step(characterResources.sp,resourceRecoveryState.sp,dt,naturalRecoveryRules?.playerSP,{dead:characterResources.hp.current===0});
+  AgoRecovery.step(characterResources.sp,resourceRecoveryState.sp,dt,naturalRecoveryRules?.playerSP,{dead:characterResources.hp.current===0,amountBonus:skillStatus.sum('spRecoveryRate')});
   const enemy=practiceEnemy();
   if(resourceRecoveryState.enemyId!==enemy?.id){resourceRecoveryState.enemyId=enemy?.id||null;resourceRecoveryState.enemy=AgoRecovery.clock()}
   if(enemy){const hp={current:enemy.hp,max:enemy.maxHp};
